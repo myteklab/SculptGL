@@ -63,8 +63,8 @@
 
     // A little below red before letting go, so one stroke at the line does not flap it.
     if (n > B.red) enterRed(n);
-    if (redNote && !redNote.hidden && redNote.getAttribute('data-heavy')) redNote.firstChild.textContent = heavyText(n);
     else if (inRed && n < B.red * 0.95) leaveRed();
+    if (inRed && redNote && !redNote.hidden && redNote.getAttribute('data-heavy')) redNote.firstChild.textContent = heavyText(n);
   }
 
   function enterRed(n) {
