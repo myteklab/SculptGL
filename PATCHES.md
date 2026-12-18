@@ -10,5 +10,7 @@ that occurs exactly once. To carry them onto another copy of the bundle, check t
 | 1 | 94c71f0 | 16-bit depth tore the mesh under heavy inflate (upstream 22a5c09 made the same switch) | `DEPTH_COMPONENT16` | `DEPTH_STENCIL` |
 | 2 | 94c71f0 | same | `DEPTH_ATTACHMENT` | `DEPTH_STENCIL_ATTACHMENT` |
 | 3 | spec 337 A1 | Exposes the exporter so `js/ext/core.js` gets the SGL Blob directly, without a base64 round trip on every save | `var Er=kr,` | `var Er=window.__sgExport=kr,` |
+| 4 | spec 337 B1 | Exposes the per-tool yagui controls (radius, intensity, toggleNegative) so the tool bar sets them the way the Sculpting panel does | `var wi=yi,Ci=wi.tools,` | `var wi=window.__sgToolGui=yi,Ci=wi.tools,` |
+| 5 | spec 337 B4 | Lets the stroke stabilizer move the brush point after `onDeviceMove` reads the pointer and before it sculpts | `this.setMousePosition(e);var t=this._mouseX,r=this._mouseY,i=this._action,n=this.getSpeedFactor();` | `this.setMousePosition(e),window.__sgSteady&&window.__sgSteady(this);var t=this._mouseX,r=this._mouseY,i=this._action,n=this.getSpeedFactor();` |
 
 New behavior goes in `js/ext/`, not here.

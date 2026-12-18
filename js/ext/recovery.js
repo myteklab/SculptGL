@@ -161,6 +161,7 @@
   // After every platform load. Only the first one in a page offers recovery: later loads are
   // version previews and restores the student asked for.
   R.loaded = function (projectId, data) {
+    if (firstLoad) X.emit('loaded', { projectId: projectId, data: data });
     key = 'p:' + (projectId || 'new');
     changeSeq = writtenSeq = serialSeq = 0;
     return fingerprint(data).then(function (fp) {
