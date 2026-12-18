@@ -8,7 +8,7 @@
   var TRI = 4294967295;
 
   var wrap = null, fill = null, label = null;
-  var inRed = false;
+  var inRed = false, redNote = null;
   // The Subdivision value the student had before red turned it off; null when we did not.
   var savedSubd = null;
 
@@ -63,6 +63,7 @@
 
     // A little below red before letting go, so one stroke at the line does not flap it.
     if (n > B.red) enterRed(n);
+    if (redNote && !redNote.hidden && redNote.getAttribute('data-heavy')) redNote.firstChild.textContent = heavyText(n);
     else if (inRed && n < B.red * 0.95) leaveRed();
   }
 
@@ -75,8 +76,12 @@
     }
     if (inRed) return;
     inRed = true;
-    X.notify('This model is very heavy (' + short(n) + ' triangles). New detail is paused so the computer keeps up.',
-      'warn', [{ label: 'Make it lighter', fn: B.makeLighter }], true, 'budget');
+    redNote = X.notify(heavyText(n), 'warn', [{ label: 'Make it lighter', fn: B.makeLighter }], true, 'budget');
+    redNote.setAttribute('data-heavy', '1');
+  }
+
+  function heavyText(n) {
+    return 'This model is very heavy (' + short(n) + ' triangles). New detail is paused so the computer keeps up.';
   }
 
   function leaveRed() {
@@ -87,8 +92,8 @@
     X.hideNote('budget');
   }
 
-  // Voxel remesh cell size is the largest side divided by RESOLUTION, and it lays about one
-  // quad (two triangles) per cell of surface, so the resolution follows from the area.
+  // Voxel remesh cell size is the largest side divided by RESOLUTION, so the resolution
+  // follows from the surface area.
   function resolutionFor(mesh, targetTris) {
     var v = mesh.getVertices(), f = mesh.getFaces(), nf = mesh.getNbFaces(), m = mesh.getMatrix();
     var nv = mesh.getNbVertices();
@@ -111,7 +116,9 @@
     }
     var maxDim = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
     if (!(area > 0) || !(maxDim > 0)) return null;
-    var res = Math.round(maxDim / Math.sqrt(area / (targetTris / 2)));
+    // Surface nets lay about 1.5 quads per cell of surface: Mac pass 1 got 1.1M at resolution 340
+    // where one quad per cell predicted 700k, and 296k where it predicted 200k.
+    var res = Math.round(maxDim / Math.sqrt(area * 1.5 / (targetTris / 2)));
     // The voxel grid costs 31 bytes a cell: 200 keeps it near 250 MB on a cube-shaped model.
     return Math.max(24, Math.min(200, res));
   }
@@ -133,13 +140,21 @@
     for (var i = 1; i < meshes.length; i++) if (triangles(meshes[i]) > triangles(heavy)) heavy = meshes[i];
     var others = B.total() - triangles(heavy);
 
+    if (redNote) redNote.removeAttribute('data-heavy');
     X.notify('Making it lighter...', 'info', null, true, 'budget');
     setTimeout(function () {
       try {
         app.setMesh(heavy);
         if (heavy._meshes && heavy._sel > 0) {
-          topo.onResolutionChanged(heavy._sel);
+          // Each level is four times the one below, so one level down can still be red.
+          var level = heavy._sel - 1;
+          while (level > 0 && others + triangles(heavy._meshes[level]) > B.red) level--;
+          topo.onResolutionChanged(level + 1);
           topo.deleteHigher();
+          // Two states (level change, delete). squash makes one Ctrl+Z undo both, and redo
+          // replays both, the way the bundle's own squashed states work.
+          var top = app.getStateManager().getCurrentState();
+          if (top) top.squash = true;
         } else {
           var res = resolutionFor(heavy, Math.max(20000, B.target - others));
           if (!res) throw new Error('could not measure the model');

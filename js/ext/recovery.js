@@ -173,6 +173,7 @@
 
   // After the server accepted a save. data is the string it got.
   R.saved = function (data, projectId) {
+    X.emit('saved');
     var seq = serialSeq;
     var oldKey = key;
     if (projectId && key === 'p:new') key = 'p:' + projectId;

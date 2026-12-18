@@ -219,8 +219,9 @@
     // The platform shows its own dialog for these two.
     if (/newer version|trash/i.test(m)) return;
     X.notify('Saving did not work' + (m ? ' (' + m + ')' : '') +
-      '. Your work is still here and is kept on this computer. Try Save again in a minute.', 'error', null, true);
+      '. Your work is still here and is kept on this computer. Try Save again in a minute.', 'error', null, true, 'save');
   };
+  X.on('saved', function () { X.hideNote('save'); });
 
   // Ctrl+Z with Shift reached the bundle as plain undo. Capture runs before its window listener.
   window.addEventListener('keydown', function (e) {
