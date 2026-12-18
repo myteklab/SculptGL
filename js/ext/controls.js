@@ -100,6 +100,7 @@
       b.addEventListener('click', function () {
         var sc = sculpting();
         if (sc) sc._ctrlSculpt.setValue(i);
+        syncBar();
       });
       toolButtons[i] = b;
       tools.appendChild(b);
@@ -164,6 +165,9 @@
     var i = sm.getToolIndex(), tool = sm.getTool(i), g = toolGui(i);
     BAR_TOOLS.forEach(function (k) { setPressed(toolButtons[k], k === i); });
     nameEl.textContent = NAMES[i] || '';
+    // Twist and Local scale stay in the Sculpting panel (spec B1); keys 3 and the panel reach them.
+    nameEl.title = BAR_TOOLS.indexOf(i) < 0 ? NAMES[i] + ' is in the Sculpting panel on the right' : '';
+    nameEl.classList.toggle('sgx-offbar', BAR_TOOLS.indexOf(i) < 0);
     var hasSize = !!(g && g._ctrlRadius), hasStrength = !!(g && g._ctrlIntensity);
     show(size.row, hasSize);
     show(strength.row, hasStrength);
@@ -306,8 +310,9 @@
     var zin = button('sgx-tool', ICON.zoomIn, 'Zoom in');
     var zout = button('sgx-tool', ICON.zoomOut, 'Zoom out');
     var reset = button('sgx-tool', ICON.reset, 'Reset the view (tap Space)');
-    zin.addEventListener('click', function () { zoom(0.12); });
-    zout.addEventListener('click', function () { zoom(-0.12); });
+    // Pass 1 measured 0.12 a click as 80 to 35.6 in two clicks.
+    zin.addEventListener('click', function () { zoom(0.05); });
+    zout.addEventListener('click', function () { zoom(-0.05); });
     reset.addEventListener('click', function () { var g = X.gui(); if (g) g._ctrlCamera.resetCamera(); });
     [handBtn, zin, zout, reset].forEach(function (b) { row.appendChild(b); });
     pad.appendChild(row);
@@ -337,7 +342,12 @@
       if (!moved) {
         if (Math.abs(dx) + Math.abs(dy) < 4) return;
         moved = true;
-        // A right-button press at the middle of the view: the bundle's own orbit.
+        // A right-button press at the middle of the view: the bundle's own orbit. With "Picking
+        // pivot" on, that press would make the surface under the center the new orbit point and
+        // move the camera in, so picking is off for this drag.
+        var cam = app.getCamera();
+        start.pivot = cam.getUsePivot();
+        cam.setUsePivot(false);
         app._focusGui = false;
         app.onDeviceDown(fake(3, start.c.x, start.c.y));
       }
@@ -347,7 +357,10 @@
     function end() {
       if (!start) return;
       var app = X.app(), g = X.gui();
-      if (moved && app) app.onDeviceUp();
+      if (moved && app) {
+        app.onDeviceUp();
+        app.getCamera().setUsePivot(start.pivot);
+      }
       else if (g && g._ctrlCamera) {
         if (start.view === 'top') g._ctrlCamera.resetTop();
         else if (start.view === 'front') g._ctrlCamera.resetFront();

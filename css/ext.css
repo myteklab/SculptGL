@@ -98,8 +98,10 @@
 }
 
 .sgx-bar {
-  width: 116px;
+  width: 128px;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -147,7 +149,8 @@
   stroke-linejoin: round;
 }
 
-.sgx-bar .sgx-wide { justify-content: flex-start; width: 100%; }
+.sgx-bar .sgx-wide { justify-content: flex-start; width: 100%; padding: 0 6px; gap: 4px; }
+.sgx-toolname.sgx-offbar { color: #e0b43c; }
 .sgx-bar .sgx-wide span { color: inherit; font-size: 14px; }
 .sgx-bar .sgx-row button { flex: 1; }
 
