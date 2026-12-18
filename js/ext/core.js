@@ -50,11 +50,94 @@
   }
   X.gunzip = function (bytes) { return pipe(bytes, new DecompressionStream('gzip')); };
 
+  // Extras saved with the sculpt (paint colors, the reference picture) ride after the SGL bytes:
+  // JSON, padded to 4 bytes, its length, then "SGX1". importSGL reads only the counts it
+  // finds and stops, so older code opens the sculpt and never sees them.
+  var tailParts = {};
+  X.addTail = function (name, part) { tailParts[name] = part; };
+
+  function tailBytes() {
+    var out = {}, any = false;
+    Object.keys(tailParts).forEach(function (k) {
+      var v = null;
+      try { v = tailParts[k].save(); } catch (err) { console.error('[sculptgl ext] tail ' + k, err); }
+      if (v != null) { out[k] = v; any = true; }
+    });
+    if (!any) return null;
+    var json = new TextEncoder().encode(JSON.stringify(out));
+    var padded = (json.length + 3) & ~3;
+    var bytes = new Uint8Array(padded + 8);
+    bytes.fill(32, 0, padded);
+    bytes.set(json, 0);
+    new DataView(bytes.buffer).setUint32(padded, padded, true);
+    bytes.set([83, 71, 88, 49], padded + 4);
+    return bytes;
+  }
+
+  X.readTail = function (bytes) {
+    var n = bytes.length;
+    if (n < 8 || bytes[n - 4] !== 83 || bytes[n - 3] !== 71 || bytes[n - 2] !== 88 || bytes[n - 1] !== 49) return null;
+    var len = new DataView(bytes.buffer, bytes.byteOffset, n).getUint32(n - 8, true);
+    if (len > n - 8) return null;
+    try { return JSON.parse(new TextDecoder().decode(bytes.subarray(n - 8 - len, n - 8))); }
+    catch (err) { return null; }
+  };
+
+  // Every part hears each load: with its saved value, or undefined to start fresh.
+  X.applyTail = function (obj) {
+    Object.keys(tailParts).forEach(function (k) {
+      try { tailParts[k].load(obj ? obj[k] : undefined); }
+      catch (err) { console.error('[sculptgl ext] tail ' + k, err); }
+    });
+  };
+
+  // A plain (legacy form) save can carry a tail too, when the browser had no CompressionStream.
+  // Only the last bytes are decoded to look for it.
+  function tailFromBase64(b64) {
+    try {
+      var end = base64ToBytes(b64.slice(-16));
+      var trimmed = b64.replace(/=+$/, '');
+      if (end.length < 8 || String.fromCharCode.apply(null, end.subarray(end.length - 4)) !== 'SGX1') return null;
+      var len = new DataView(end.buffer).getUint32(end.length - 8, true);
+      var total = Math.floor(trimmed.length * 3 / 4);
+      var from = Math.max(0, total - len - 8);
+      var start = Math.floor(from / 3) * 4;
+      var bytes = base64ToBytes(b64.slice(start));
+      return X.readTail(bytes.subarray(from - Math.floor(from / 3) * 3));
+    } catch (err) { return null; }
+  }
+
   X.exportSGL = function () {
     var app = X.app();
     var meshes = app && app.getMeshes();
     if (!meshes || !meshes.length || !window.__sgExport) return null;
-    return window.__sgExport.exportSGL(meshes, app);
+    var blob = window.__sgExport.exportSGL(meshes, app);
+    var tail = blob && tailBytes();
+    return tail ? new Blob([blob, tail]) : blob;
+  };
+
+  // The platform's asset picker, set by the adapter. Resolves to a URL, or null.
+  X.pickImage = function () {
+    return X.hooks.pickImage ? X.hooks.pickImage() : Promise.resolve(null);
+  };
+
+  // Loads through fetch into a blob URL, so a WebGL texture or getImageData never meets a
+  // tainted canvas.
+  X.loadImage = function (url) {
+    var made = null;
+    var src = /^(data|blob):/.test(url) ? Promise.resolve(url)
+      : fetch(url, { credentials: 'same-origin' }).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.blob();
+      }).then(function (b) { made = URL.createObjectURL(b); return made; });
+    return src.then(function (u) {
+      return new Promise(function (resolve, reject) {
+        var img = new Image();
+        img.onload = function () { resolve(img); };
+        img.onerror = function () { reject(new Error('not a picture')); };
+        img.src = u;
+      });
+    });
   };
 
   // Resolves to { gz, bytes } for the local recovery copy, or null for an empty scene.
@@ -95,6 +178,7 @@
     app.clearScene();
     app.loadScene(buffer, 'sgl');
     app._autoMatrix = keep;
+    X.applyTail(X.readTail(new Uint8Array(buffer)));
     var sm = app.getStateManager && app.getStateManager();
     if (sm && sm.reset) sm.reset();
     setTimeout(function () { app.render(); }, 50);
@@ -128,7 +212,9 @@
     window.loadProjectData = function (data) {
       if (typeof data === 'string' && data.indexOf(PREFIX) === 0) return loadCompressed(data);
       X.blocked = null;
-      return origLoad(data);
+      var result = origLoad(data);
+      if (typeof data === 'string') X.applyTail(tailFromBase64(data));
+      return result;
     };
     window.loadProjectData.__ext = true;
     window.serializeProjectData = serialize;
@@ -222,6 +308,7 @@
       '. Your work is still here and is kept on this computer. Try Save again in a minute.', 'error', null, true, 'save');
   };
   X.on('saved', function () { X.hideNote('save'); });
+  X.on('loaded', function (info) { if (!info || !info.data) X.applyTail(null); });
 
   // Ctrl+Z with Shift reached the bundle as plain undo. Capture runs before its window listener.
   window.addEventListener('keydown', function (e) {

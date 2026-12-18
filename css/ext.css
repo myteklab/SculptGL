@@ -84,7 +84,7 @@
 /* ---- Phase B: tool bar and view pad ---- */
 
 /* yagui sets float, font and color on every element; the new controls opt out. */
-.sgx-bar, .sgx-bar *, .sgx-pad, .sgx-pad * {
+.sgx-bar, .sgx-bar *, .sgx-pad, .sgx-pad *, .sgx-panel, .sgx-panel *, .sgx-ref, .sgx-ref * {
   float: none;
   font-family: 'Open Sans', sans-serif;
 }
@@ -119,7 +119,7 @@
   gap: 4px;
 }
 
-.sgx-bar button, .sgx-pad button {
+.sgx-bar button, .sgx-pad button, .sgx-panel button, .sgx-ref button {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -134,14 +134,14 @@
   cursor: pointer;
 }
 
-.sgx-bar button:hover, .sgx-pad button:hover { background: rgba(255, 255, 255, 0.16); }
+.sgx-bar button:hover, .sgx-pad button:hover, .sgx-panel button:hover, .sgx-ref button:hover { background: rgba(255, 255, 255, 0.16); }
 .sgx-bar button[aria-pressed=true], .sgx-pad button[aria-pressed=true] {
   background: #3d6fd8;
   color: #fff;
 }
 .sgx-bar button:focus-visible, .sgx-pad button:focus-visible { outline: 2px solid #8fb0ff; }
 
-.sgx-bar svg, .sgx-pad .sgx-row svg {
+.sgx-bar svg, .sgx-pad .sgx-row svg, .sgx-ref svg {
   flex: none;
   fill: none;
   stroke: currentColor;
@@ -218,3 +218,104 @@ canvas.sgx-grab:active { cursor: grabbing !important; }
 .gui-input-number { font-size: 13px; }
 .gui-topbar ul > li > ul > li { height: 30px; line-height: 30px; }
 .gui-topbar ul > li > ul > li * { line-height: 30px; }
+
+/* ---- Phase C: shapes panel, presets, mask, stamps, swatches, reference picture ---- */
+
+.sgx-slot:empty { display: none; }
+.sgx-slot, .sgx-ctx { display: flex; flex-direction: column; gap: 4px; }
+
+.sgx-panel {
+  position: fixed;
+  z-index: 6;
+  width: 236px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  background: rgba(32, 33, 29, 0.96);
+  border-radius: 10px;
+  padding: 10px;
+  box-shadow: 0 2px 16px rgba(0, 0, 0, 0.45);
+}
+.sgx-section + .sgx-section { margin-top: 10px; }
+.sgx-section-title { font-size: 13px; font-weight: 600; color: #aaa; text-transform: uppercase; letter-spacing: 0.04em; margin: 2px 0 6px; }
+.sgx-ctx .sgx-section-title { margin: 4px 0 0; }
+.sgx-help { font-size: 13px; color: #bbb; line-height: 1.35; margin-bottom: 6px; }
+.sgx-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.sgx-panel .sgx-text { min-width: 0; height: 40px; padding: 0 6px; font-size: 14px; }
+
+.sgx-chips { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.sgx-bar .sgx-chip {
+  min-width: 0;
+  height: 32px;
+  padding: 0 4px;
+  font-size: 12px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: transparent;
+  white-space: nowrap;
+}
+
+.sgx-bar .sgx-stamp select {
+  width: 100%;
+  height: 32px;
+  font-size: 13px;
+  background: #2b2c28;
+  color: #ddd;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
+}
+.sgx-bar .sgx-stamp .sgx-wide { height: 34px; margin-top: 4px; }
+
+.sgx-swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.sgx-bar .sgx-swatch {
+  min-width: 0;
+  height: 24px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+.sgx-bar .sgx-swatch:hover { outline: 2px solid #8fb0ff; }
+
+.sgx-pad .sgx-row:empty { display: none; }
+.sgx-pad .sgx-row + .sgx-row { margin-top: 4px; }
+
+canvas.sgx-lasso {
+  position: fixed;
+  z-index: 4;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.sgx-ref {
+  position: fixed;
+  z-index: 4;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(32, 33, 29, 0.6);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+  /* The picture lets strokes through to the canvas; only the title bar and the grip take them. */
+  pointer-events: none;
+}
+.sgx-ref-head, .sgx-ref-grip { pointer-events: auto; }
+.sgx-ref-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  background: rgba(32, 33, 29, 0.92);
+  cursor: move;
+  touch-action: none;
+}
+.sgx-ref-head span { font-size: 13px; color: #ddd; flex: none; }
+.sgx-ref-head input[type=range] { flex: 1; min-width: 40px; accent-color: #3d6fd8; }
+.sgx-ref .sgx-tool { min-width: 32px; height: 32px; padding: 0; }
+.sgx-ref img { display: block; width: 100%; height: auto; pointer-events: none; user-select: none; }
+.sgx-ref-grip {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 22px;
+  height: 22px;
+  cursor: nwse-resize;
+  touch-action: none;
+  background: linear-gradient(135deg, transparent 50%, rgba(255, 255, 255, 0.55) 50%);
+}

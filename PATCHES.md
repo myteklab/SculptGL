@@ -12,5 +12,7 @@ that occurs exactly once. To carry them onto another copy of the bundle, check t
 | 3 | spec 337 A1 | Exposes the exporter so `js/ext/core.js` gets the SGL Blob directly, without a base64 round trip on every save | `var Er=kr,` | `var Er=window.__sgExport=kr,` |
 | 4 | spec 337 B1 | Exposes the per-tool yagui controls (radius, intensity, toggleNegative) so the tool bar sets them the way the Sculpting panel does | `var wi=yi,Ci=wi.tools,` | `var wi=window.__sgToolGui=yi,Ci=wi.tools,` |
 | 5 | spec 337 B4 | Lets the stroke stabilizer move the brush point after `onDeviceMove` reads the pointer and before it sculpts | `this.setMousePosition(e);var t=this._mouseX,r=this._mouseY,i=this._action,n=this.getSpeedFactor();` | `this.setMousePosition(e),window.__sgSteady&&window.__sgSteady(this);var t=this._mouseX,r=this._mouseY,i=this._action,n=this.getSpeedFactor();` |
+| 6 | spec 337 C1 | Exposes the Multimesh class so new starter shapes are wrapped the way `addCube` wraps its mesh (sculptable, subdividable) | `,zr=Nr` | `,zr=window.__sgMulti=Nr` |
+| 7 | spec 337 C2 | Exposes the Mesh class so a boolean or mirror result is built the way the importers build one (vertices, faces, colors, materials, then init) | `gt=Array.prototype.slice;ot.createGrid=` | `gt=Array.prototype.slice;window.__sgMesh=Pe;ot.createGrid=` |
 
 New behavior goes in `js/ext/`, not here.

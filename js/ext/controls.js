@@ -72,6 +72,17 @@
     if (saved !== null && !isNaN(+saved)) steady = Math.max(0, Math.min(30, +saved));
   } catch (err) { /* storage off */ }
 
+  // Phase C modules (shapes, mask, brushes, reference) build into these slots.
+  var slots = {}, ready = [];
+  X.ui = {
+    h: h, svg: svg, button: button, fake: fake, toolGui: toolGui, manager: manager, sculpting: sculpting,
+    setPressed: function (b, on) { setPressed(b, on); }, show: function (el, on) { show(el, on); },
+    slots: slots, T: T,
+    whenReady: function (fn) { if (bar) fn(); else ready.push(fn); },
+    bar: function () { return bar; },
+    sync: function () { syncBar(); }
+  };
+
   // ---- tool bar ----
   var bar, toolButtons = {}, nameEl, size, strength, steadyIn, negBtn, symBtn, rows = {};
 
@@ -106,9 +117,11 @@
       tools.appendChild(b);
     });
     bar.appendChild(tools);
+    bar.appendChild(slots.shapes = h('div', 'sgx-slot'));
 
     nameEl = h('div', 'sgx-toolname');
     bar.appendChild(nameEl);
+    bar.appendChild(slots.presets = h('div', 'sgx-slot'));
 
     size = slider('Size', 5, 500, function (v) {
       var g = toolGui(manager().getToolIndex());
@@ -140,6 +153,7 @@
     });
     bar.appendChild(negBtn);
     bar.appendChild(symBtn);
+    bar.appendChild(slots.tool = h('div', 'sgx-slot'));
 
     var history = h('div', 'sgx-row');
     var undo = button('sgx-tool', ICON.undo, 'Undo (Ctrl+Z)');
@@ -316,6 +330,7 @@
     reset.addEventListener('click', function () { var g = X.gui(); if (g) g._ctrlCamera.resetCamera(); });
     [handBtn, zin, zout, reset].forEach(function (b) { row.appendChild(b); });
     pad.appendChild(row);
+    pad.appendChild(slots.pad = h('div', 'sgx-row'));
     document.body.appendChild(pad);
   }
 
@@ -418,10 +433,14 @@
     if (bar || !document.body) return;
     buildBar();
     buildPad();
+    ready.splice(0).forEach(function (fn) {
+      try { fn(); } catch (err) { console.error('[sculptgl ext] ui', err); }
+    });
     window.addEventListener('resize', place);
     setInterval(function () {
       if (document.hidden) return;
       syncBar();
+      X.emit('tick');
       place();
       var app = X.app();
       if (hintOn && app && app._action === A.SCULPT_EDIT) {
