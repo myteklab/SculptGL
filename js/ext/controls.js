@@ -386,6 +386,15 @@
     bar.style.maxHeight = Math.max(120, r.bottom - top - 8) + 'px';
     pad.style.left = (r.right - pad.offsetWidth - 12) + 'px';
     pad.style.top = (r.bottom - pad.offsetHeight - 12) + 'px';
+
+    // Notes go in the gap between the bar and the pad. Centered on the window, at 1280 x 720 the
+    // first-view hint covered the Pan button and took its clicks.
+    var notes = document.querySelector && document.querySelector('.sgx-notes');
+    if (notes) {
+      var lo = r.left + 8 + bar.offsetWidth + 12, hi = r.right - pad.offsetWidth - 24;
+      notes.style.left = ((lo + hi) / 2) + 'px';
+      notes.style.maxWidth = Math.max(220, hi - lo) + 'px';
+    }
   }
 
   // ---- first view (B6) ----
