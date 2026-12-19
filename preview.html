@@ -23,6 +23,8 @@
       background: #3c3c3c; color: #bbb; font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
     }
     .pv-gone { display: none !important; }
+    /* Nothing of the editor's starting ball once the frame has said it cannot show the sculpt. */
+    body.pv-none #viewport, body.pv-none #pv-hint { display: none !important; }
   </style>
 </head>
 <body oncontextmenu='return false;'>
@@ -111,6 +113,8 @@
 
     // The page puts the screenshot in this frame's place; until it does, no "Loading" left up.
     function unavailable() {
+      spinning = false;
+      document.body.classList.add('pv-none');
       el('pv-loading').classList.add('pv-gone');
       post('PREVIEW_UNAVAILABLE');
     }
