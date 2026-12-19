@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang='en'>
+<head>
+  <meta charset='utf-8' />
+  <meta name='viewport' content='width=device-width, initial-scale=1'>
+  <title>SculptGL Preview</title>
+  <link rel='stylesheet' href='css/yagui.css' />
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #3c3c3c; }
+    /* The real app with its menus left out: a share page spins the sculpt, nobody edits it. */
+    .gui-topbar, .gui-sidebar, .sgx-notes { display: none !important; }
+    #viewport { position: absolute !important; inset: 0 !important; width: auto !important; height: auto !important; }
+    #pv-hint {
+      position: absolute; left: 10px; bottom: 12px; z-index: 20;
+      font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+      background: rgba(20, 20, 20, 0.75); color: #fff;
+      padding: 6px 11px; border-radius: 999px; pointer-events: none;
+      transition: opacity .4s; opacity: 0;
+    }
+    #pv-hint.show { opacity: 1; }
+    #pv-loading {
+      position: absolute; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center;
+      background: #3c3c3c; color: #bbb; font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
+    }
+    .pv-gone { display: none !important; }
+  </style>
+</head>
+<body oncontextmenu='return false;'>
+  <input type='file' id='fileopen' style='display: none' />
+  <input type='file' id='backgroundopen' style='display: none' />
+  <input type='file' id='alphaopen' style='display: none' />
+  <input type='file' id='textureopen' style='display: none' />
+  <input type='file' id='matcapopen' style='display: none' />
+  <div id='viewport'><canvas id='canvas'></canvas></div>
+  <div id='pv-hint'>Drag to turn it.</div>
+  <div id='pv-loading'>Loading sculpt...</div>
+  <script src='sculptgl.js?v=7'></script>
+  <script src='js/ext/core.js?v=3'></script>
+  <script>
+  (function () {
+    'use strict';
+    // Spec 337 D3. The page hands over the saved project (PREVIEW_READY, LOAD_PREVIEW,
+    // PREVIEW_LOADED, as Creature Lab's preview does). Every pointer, key and wheel event is
+    // stopped before the bundle sees it, so nothing can sculpt; a drag turns the camera through
+    // the same calls the bundle's own turn uses, and it spins slowly until someone touches it.
+    var origin = window.location.origin, app = null, started = false;
+    function el(id) { return document.getElementById(id); }
+    function post(type) { window.parent.postMessage({ type: type }, origin); }
+
+    function webgl() {
+      try {
+        var c = document.createElement('canvas');
+        return !!(c.getContext('webgl2') || c.getContext('webgl'));
+      } catch (e) { return false; }
+    }
+
+    function mouse(e) {
+      var r = app._pixelRatio || 1;
+      return [r * (e.pageX - app._canvasOffsetLeft), r * (e.pageY - app._canvasOffsetTop)];
+    }
+
+    var spinning = true, drag = null;
+    function spin() {
+      if (!spinning || !app) return;
+      var c = app.getCanvas(), cam = app.getCamera(), x = c.width / 2, y = c.height / 2;
+      cam.start(x, y);
+      cam.rotate(x + Math.max(1, c.width / 500), y);
+      app.render();
+      requestAnimationFrame(spin);
+    }
+
+    var stop = function (e) { e.stopImmediatePropagation(); if (e.cancelable && e.type !== 'pointermove') e.preventDefault(); };
+    ['mousedown', 'mousemove', 'mouseup', 'dblclick', 'touchstart', 'touchmove', 'touchend', 'keydown', 'keyup', 'keypress', 'wheel']
+      .forEach(function (t) { window.addEventListener(t, stop, { capture: true, passive: false }); });
+    window.addEventListener('pointerdown', function (e) {
+      stop(e);
+      el('pv-hint').classList.remove('show');
+      if (!app) return;
+      spinning = false;
+      drag = e.pointerId;
+      var m = mouse(e);
+      app.getCamera().start(m[0], m[1]);
+      try { e.target.setPointerCapture(e.pointerId); } catch (err) { /* not capturable */ }
+    }, true);
+    window.addEventListener('pointermove', function (e) {
+      stop(e);
+      if (drag !== e.pointerId || !app) return;
+      var m = mouse(e);
+      app.getCamera().rotate(m[0], m[1]);
+      app.render();
+    }, true);
+    ['pointerup', 'pointercancel'].forEach(function (t) {
+      window.addEventListener(t, function (e) { stop(e); if (drag === e.pointerId) drag = null; }, true);
+    });
+
+    function hint() {
+      var h = el('pv-hint');
+      h.classList.add('show');
+      setTimeout(function () { h.classList.remove('show'); }, 6000);
+    }
+
+    function done() {
+      el('pv-loading').classList.add('pv-gone');
+      post('PREVIEW_LOADED');
+      hint();
+      requestAnimationFrame(spin);
+    }
+
+    function open(data) {
+      // A save is a string: sglz1 (compressed) or the old plain base64. Anything else is a mesh
+      // handed over by another app that was never saved here, and the screenshot shows it better.
+      if (typeof data !== 'string' || !data || typeof window.loadProjectData !== 'function') {
+        post('PREVIEW_UNAVAILABLE');
+        return;
+      }
+      Promise.resolve(window.loadProjectData(data)).then(function () {
+        if (window.sculptExt && window.sculptExt.blocked) { post('PREVIEW_UNAVAILABLE'); return; }
+        app.onCanvasResize();
+        app.resetCameraMeshes(app.getMeshes());
+        app.render();
+        done();
+      }, function () { post('PREVIEW_UNAVAILABLE'); });
+    }
+
+    window.addEventListener('message', function (e) {
+      if (e.origin !== origin) return;
+      var msg = e.data || {};
+      if (msg.type !== 'LOAD_PREVIEW' || started) return;
+      started = true;
+      if (!app) { post('PREVIEW_UNAVAILABLE'); return; }
+      try { open(msg.data); } catch (err) {
+        console.warn('[sculptgl-preview] load failed', err);
+        post('PREVIEW_UNAVAILABLE');
+      }
+    });
+
+    window.addEventListener('load', function () {
+      if (!webgl()) { post('PREVIEW_UNAVAILABLE'); return; }
+      try {
+        app = new window.SculptGL();
+        app.start();
+      } catch (err) {
+        console.warn('[sculptgl-preview] no app', err);
+        app = null;
+      }
+      post('PREVIEW_READY');
+    });
+  })();
+  </script>
+</body>
+</html>

@@ -341,3 +341,6 @@ canvas.sgx-lasso {
   touch-action: none;
   background: linear-gradient(135deg, transparent 50%, rgba(255, 255, 255, 0.55) 50%);
 }
+
+/* Over everything while a spin GIF records: a stroke would land on a turned mesh. */
+.sgx-shield { position: fixed; inset: 0; z-index: 19; cursor: progress; }
