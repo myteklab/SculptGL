@@ -37,11 +37,12 @@
     }
   }
 
-  // Square footprint: 1 across the middle half, falling to 0 at the square's edge.
+  // Square footprint: 1 across the middle third, falling to 0 at the square's edge. A wider flat
+  // middle (half) left a ribbed, sawtooth edge on the Mac pass.
   function squareFall(s) {
     if (s >= 1) return 0;
-    if (s <= 0.5) return 1;
-    return fall((s - 0.5) / 0.5);
+    if (s <= 0.35) return 1;
+    return fall((s - 0.35) / 0.65);
   }
 
   // n: the area's normal (out), c: its center, t: the stroke's direction in the plane (unit,
@@ -113,6 +114,12 @@
     snakeMove(mesh.getVertices(), mesh.getMaterials(), ids, c, Math.sqrt(r2), dir, this._intensity,
       picking && picking.getAlpha ? function (x, y, z) { return picking.getAlpha(x, y, z); } : null);
   };
+  // The bundle re-picks the surface under the mouse before each move whenever the tool may run
+  // continuously, which would throw away the point Drag carries along the pull. Drag is kept out
+  // by the manager's canBeContinuous; Snake Hook says so itself.
+  SnakeHook.prototype.preUpdate = function () {
+    return Drag.prototype.preUpdate.call(this, false);
+  };
   SnakeHook.uiName = 'sculptSnakeHook';
 
   function ClayStrips(main) {
@@ -145,7 +152,18 @@
         var dn = d[0] * n[0] + d[1] * n[1] + d[2] * n[2];
         d = [d[0] - dn * n[0], d[1] - dn * n[1], d[2] - dn * n[2]];
         var l = Math.hypot(d[0], d[1], d[2]);
-        if (l > 1e-9) t = [d[0] / l, d[1] / l, d[2] / l];
+        if (l > 1e-9) {
+          t = [d[0] / l, d[1] / l, d[2] / l];
+          // eased toward the last direction, so a wobbly hand does not saw the strip's edges
+          if (st.dir) {
+            var sg = st.dir[0] * t[0] + st.dir[1] * t[1] + st.dir[2] * t[2] < 0 ? -1 : 1;
+            t = [0.3 * t[0] + 0.7 * sg * st.dir[0], 0.3 * t[1] + 0.7 * sg * st.dir[1], 0.3 * t[2] + 0.7 * sg * st.dir[2]];
+            var tn = t[0] * n[0] + t[1] * n[1] + t[2] * n[2];
+            t = [t[0] - tn * n[0], t[1] - tn * n[1], t[2] - tn * n[2]];
+            var tl = Math.hypot(t[0], t[1], t[2]);
+            t = tl > 1e-9 ? [t[0] / tl, t[1] / tl, t[2] / tl] : null;
+          }
+        }
       } else if (jump >= 2 * r) st.dir = null;
     }
     if (!t && st.dir) {
@@ -156,7 +174,9 @@
     if (!t) t = across(n);
     st.dir = t;
     st.last = [at[0], at[1], at[2]];
-    clayMove(mesh.getVertices(), mesh.getMaterials(), ids, c, n, t, r, 0.25 * r * Math.max(0.05, intensity), 0.5,
+    // About Brush's build-up per pass at the same Strength; the first build rose four times as fast
+    // and overshot a dent in one pass.
+    clayMove(mesh.getVertices(), mesh.getMaterials(), ids, c, n, t, r, 0.1 * r * Math.max(0.05, intensity), 0.3,
       this._negative, picking && picking.getAlpha ? function (x, y, z) { return picking.getAlpha(x, y, z); } : null);
   };
   ClayStrips.uiName = 'sculptClayStrips';
@@ -196,10 +216,12 @@
   TG.tools[CLAY] = guiLike(4);
 
   // Like Drag, Snake Hook must not repeat its stroke while the pointer rests (Continuous):
-  // it would keep pulling the same spot out.
-  X.ui.whenReady(function () {
-    var sm = X.app() && X.app().getSculptManager();
-    if (!sm || !sm.canBeContinuous) return;
+  // it would keep pulling the same spot out. On 'gui', not the bar's ready: the bar is built on
+  // DOMContentLoaded, before the app exists.
+  X.on('gui', function () {
+    var sm = X.app() && X.app().getSculptManager && X.app().getSculptManager();
+    if (!sm || !sm.canBeContinuous || sm._sgxSnake) return;
+    sm._sgxSnake = true;
     var was = sm.canBeContinuous;
     sm.canBeContinuous = function () { return this._toolIndex === SNAKE ? false : was.call(this); };
   });

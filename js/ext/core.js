@@ -368,16 +368,19 @@
   X.on('saved', function () { X.hideNote('save'); });
   X.on('loaded', function (info) { if (!info || !info.data) X.applyTail(null); });
 
-  // Ctrl+Z with Shift reached the bundle as plain undo. Capture runs before its window listener.
+  // Ctrl+Z with Shift reached the bundle as plain undo, and the bundle reads only Ctrl, so on a Mac
+  // Cmd+Z did nothing. Capture runs before its window listener.
   window.addEventListener('keydown', function (e) {
-    if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || (e.key || '').toLowerCase() !== 'z') return;
+    if (!(e.ctrlKey || e.metaKey) || (e.key || '').toLowerCase() !== 'z') return;
+    if (!e.shiftKey && e.ctrlKey) return;
     var tag = e.target && e.target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
     var gui = X.gui();
     if (!gui || !gui._ctrlStates) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    gui._ctrlStates.onRedo();
+    if (e.shiftKey) gui._ctrlStates.onRedo();
+    else gui._ctrlStates.onUndo();
   }, true);
 
   function setAccept() {
