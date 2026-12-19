@@ -224,7 +224,7 @@
   function walls(prep, minWall) {
     var total = prep.parts.reduce(function (n, p) { return n + p.tv.length / 3; }, 0);
     var stride = Math.max(1, Math.floor(total / 2000));
-    var thinnest = Infinity, thinArea = 0, sampled = 0, seen = 0, surface = 0, count = 0;
+    var thinnest = Infinity, thinArea = 0, sampled = 0, seen = 0, surface = 0, count = 0, thin = [];
     var spots = prep.parts.map(function () { return []; });
     prep.parts.forEach(function (p, pi) {
       if (!p.tree) p.tree = buildTree(p);
@@ -247,6 +247,7 @@
         if (d < thinnest) thinnest = d;
         if (d < minWall) {
           thinArea += n[3];
+          thin.push([d, n[3]]);
           spots[pi].push(ox, oy, oz);
         }
       }
@@ -255,7 +256,15 @@
     // Each sample stands for the patch around it, so Show me colors patches, not dots.
     var reach = count ? 1.2 * Math.sqrt(surface / count) : 0;
     var flags = prep.parts.map(function (p, pi) { return near(p, spots[pi], reach); });
-    return { thinnest: isFinite(thinnest) ? thinnest : null, share: sampled ? thinArea / sampled : 0, flags: flags };
+    // The headline is the middle of the thin area, by area. The single smallest ray lands where
+    // a rounded rim tapers to nothing, and read a 0.6 mm slab as 0.01 mm.
+    thin.sort(function (a, b) { return a[0] - b[0]; });
+    var typical = null, acc = 0;
+    for (var q = 0; q < thin.length; q++) {
+      acc += thin[q][1];
+      if (acc >= thinArea / 2) { typical = thin[q][0]; break; }
+    }
+    return { thinnest: isFinite(thinnest) ? thinnest : null, typical: typical, share: sampled ? thinArea / sampled : 0, flags: flags };
   }
 
   // Flags the points within `reach` of any spot, through a grid of cells `reach` wide.
@@ -373,7 +382,7 @@
 
     var w = walls(prep, MIN_WALL);
     if (w.thinnest !== null && w.thinnest < MIN_WALL) {
-      items.push({ level: 'warn', title: 'Thin walls: as little as ' + w.thinnest.toFixed(2) + ' mm',
+      items.push({ level: 'warn', title: 'Thin walls: about ' + w.typical.toFixed(2) + ' mm',
         detail: 'About ' + Math.max(1, Math.round(w.share * 100)) + '% of the surface is thinner than ' + MIN_WALL + ' mm, two passes of a normal nozzle. Those spots may not print, or may snap. Make the print taller, or build them up.',
         show: { flags: w.flags, color: [0.95, 0.25, 0.25] } });
     } else if (w.thinnest !== null) {
@@ -415,13 +424,14 @@
 
   function clusterAt(prep, cell) {
     var m = merge(prep), P = m.pos, ids = new Map(), map = new Int32Array(m.nv), sum = [], csum = [], count = [];
+    var vn = vertexNormals(P, m.tv, m.nv), nsum = [];
     for (var i = 0; i < m.nv; i++) {
       var x = Math.floor(P[3 * i] / cell) + 65536, y = Math.floor(P[3 * i + 1] / cell) + 65536, z = Math.floor(P[3 * i + 2] / cell) + 65536;
       var key = (x * 131072 + y) * 131072 + z, id = ids.get(key);
-      if (id === undefined) { id = count.length; ids.set(key, id); count.push(0); sum.push(0, 0, 0); csum.push(0, 0, 0); }
+      if (id === undefined) { id = count.length; ids.set(key, id); count.push(0); sum.push(0, 0, 0); csum.push(0, 0, 0); nsum.push(0, 0, 0); }
       map[i] = id;
       count[id]++;
-      for (var k = 0; k < 3; k++) { sum[3 * id + k] += P[3 * i + k]; csum[3 * id + k] += m.colors[3 * i + k]; }
+      for (var k = 0; k < 3; k++) { sum[3 * id + k] += P[3 * i + k]; csum[3 * id + k] += m.colors[3 * i + k]; nsum[3 * id + k] += vn[3 * i + k]; }
     }
     var tv = [], seen = new Set();
     for (var t = 0; t < m.tv.length; t += 3) {
@@ -434,7 +444,23 @@
     }
     var n = count.length, pos = new Float64Array(3 * n), col = new Float32Array(3 * n);
     for (var j = 0; j < n; j++) for (var k2 = 0; k2 < 3; k2++) { pos[3 * j + k2] = sum[3 * j + k2] / count[j]; col[3 * j + k2] = csum[3 * j + k2] / count[j]; }
-    return { pos: pos, tv: new Uint32Array(tv), colors: col, nv: n };
+    return { pos: pos, tv: new Uint32Array(tv), colors: col, nv: n, normals: new Float32Array(nsum) };
+  }
+
+  // Area-weighted, from the full mesh. Normals worked out again from the thinned triangles went
+  // dark where clustering folded a triangle over, the specks seen in Mesh2Motion.
+  function vertexNormals(P, tv, nv) {
+    var nor = new Float32Array(3 * nv);
+    for (var t = 0; t < tv.length; t += 3) {
+      var a = 3 * tv[t], b = 3 * tv[t + 1], c = 3 * tv[t + 2];
+      var e1x = P[b] - P[a], e1y = P[b + 1] - P[a + 1], e1z = P[b + 2] - P[a + 2];
+      var e2x = P[c] - P[a], e2y = P[c + 1] - P[a + 1], e2z = P[c + 2] - P[a + 2];
+      var nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+      nor[a] += nx; nor[a + 1] += ny; nor[a + 2] += nz;
+      nor[b] += nx; nor[b + 1] += ny; nor[b + 2] += nz;
+      nor[c] += nx; nor[c + 1] += ny; nor[c + 2] += nz;
+    }
+    return nor;
   }
 
   // ---- files ----
@@ -476,13 +502,8 @@
       if (pos[i] < min[i % 3]) min[i % 3] = pos[i];
       if (pos[i] > max[i % 3]) max[i % 3] = pos[i];
     }
-    for (var t = 0; t < m.tv.length; t += 3) {
-      var a = 3 * m.tv[t], b = 3 * m.tv[t + 1], c = 3 * m.tv[t + 2];
-      var e1x = pos[b] - pos[a], e1y = pos[b + 1] - pos[a + 1], e1z = pos[b + 2] - pos[a + 2];
-      var e2x = pos[c] - pos[a], e2y = pos[c + 1] - pos[a + 1], e2z = pos[c + 2] - pos[a + 2];
-      var nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-      [a, b, c].forEach(function (v) { nor[v] += nx; nor[v + 1] += ny; nor[v + 2] += nz; });
-    }
+    // One scale on every axis and a shift: the normals from the full mesh still hold.
+    nor.set(m.normals || vertexNormals(pos, m.tv, nv));
     for (i = 0; i < nv; i++) {
       var l = Math.sqrt(nor[3 * i] * nor[3 * i] + nor[3 * i + 1] * nor[3 * i + 1] + nor[3 * i + 2] * nor[3 * i + 2]) || 1;
       nor[3 * i] /= l; nor[3 * i + 1] /= l; nor[3 * i + 2] /= l;
@@ -497,7 +518,7 @@
       asset: { version: '2.0', generator: 'SculptGL' },
       scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0, name: 'sculpt' }],
       meshes: [{ name: 'sculpt', primitives: [{ attributes: { POSITION: 0, NORMAL: 1, COLOR_0: 2 }, indices: 3, material: 0 }] }],
-      materials: [{ pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 0.8 } }],
+      materials: [{ doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 0.8 } }],
       buffers: [{ byteLength: bin }],
       bufferViews: views.map(function (v, k) {
         var bv = { buffer: 0, byteOffset: offsets[k], byteLength: v.byteLength };
