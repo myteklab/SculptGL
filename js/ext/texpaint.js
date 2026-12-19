@@ -385,7 +385,8 @@
     m.setShaderType = function (t) {
       if (inner || (t !== MATCAP && t !== PBR) || !painting(m)) return set.apply(this, arguments);
       m._sgxPaint.prev = m._sgxLook = t;
-      refreshRendering();
+      // after the caller is done: a matcap pick calls this first and setMatcap after it
+      setTimeout(refreshRendering, 0);
       render();
     };
   }
@@ -626,6 +627,8 @@
       p.png = e.png;
       p.pngVersion = p.version;
       m.getGL().deleteTexture(g);
+      // Rendering drew the menu while the image loaded, when the shape was not painting yet
+      refreshRendering();
       render();
     };
     img.src = e.png;
