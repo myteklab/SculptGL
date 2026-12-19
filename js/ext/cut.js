@@ -258,6 +258,7 @@
       X.notify('Draw over a shape, or click the shape first.', 'info', null, false, 'cut');
       return;
     }
+    if (X.layers && !X.layers.guard(list, function () { run(op, poly); })) return;
     var cam = camera(app), persp = isPerspective(cam), b = S.bound(list);
     var line = MODES[op].line, plane = null, ps = null;
     if (line) {

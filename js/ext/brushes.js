@@ -52,7 +52,10 @@
       var app = X.app(), g = X.gui(), topo = g && g._ctrlTopology, mesh = app && app.getMesh();
       if (mesh && !mesh.isDynamic && topo && topo._ctrlDynamic) {
         topo._ctrlDynamic.setValue(true);
-        X.notify('Snake hook turned on Dynamic topology, so the shape grows detail where you pull.', 'info', null, false, 'brush');
+        // on a shape with layers this asks first, and may not happen
+        if (app.getMesh() && app.getMesh().isDynamic) {
+          X.notify('Snake hook turned on Dynamic topology, so the shape grows detail where you pull.', 'info', null, false, 'brush');
+        }
       }
     }],
     ['Detail', 'A small Crease, for lines and wrinkles', function () {

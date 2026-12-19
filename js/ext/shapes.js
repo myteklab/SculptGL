@@ -396,6 +396,7 @@
       X.notify('There is only one shape. Add another one first, then blend them.', 'info', null, false, 'shapes');
       return;
     }
+    if (X.layers && !X.layers.guard(list, blend)) return;
     var keep = a.getMesh() && list.indexOf(a.getMesh()) >= 0 ? a.getMesh() : list[list.length - 1];
     a._selectMeshes.length = 0;
     list.forEach(function (m) { a._selectMeshes.push(m); });
@@ -463,6 +464,7 @@
       X.notify('Pick two shapes: click one, then hold Shift and click the other.', 'info', null, false, 'shapes');
       return;
     }
+    if (X.layers && !X.layers.guard(list, function () { boolean(op); })) return;
     X.notify('Working...', 'info', null, true, 'shapes');
     manifold().then(function (w) {
       setTimeout(function () { runBoolean(w, op, list, knife); }, 30);
@@ -526,6 +528,7 @@
   function makeSymmetric() {
     var a = app(), mesh = a && a.getMesh();
     if (!mesh) return;
+    if (X.layers && !X.layers.guard([mesh], makeSymmetric)) return;
     var cam = a.getCamera();
     var plus = cam.project([1, 0, 0])[0] >= cam.project([-1, 0, 0])[0];
     X.notify('Working...', 'info', null, true, 'shapes');

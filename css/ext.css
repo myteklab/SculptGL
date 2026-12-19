@@ -344,3 +344,18 @@ canvas.sgx-lasso {
 
 /* Over everything while a spin GIF records: a stroke would land on a turned mesh. */
 .sgx-shield { position: fixed; inset: 0; z-index: 19; cursor: progress; }
+
+/* Layers panel (spec 342 G). Name, eye, merge down and delete on one line, the strength under them. */
+.sgx-layers { width: 280px; }
+.sgx-layer-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.sgx-layer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px; border-radius: 8px; }
+.sgx-layer.sgx-on { background: rgba(61, 111, 216, 0.35); }
+.sgx-panel .sgx-layer-name { flex: 1 1 0; justify-content: flex-start; min-width: 0; height: 36px; background: none;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sgx-panel .sgx-layer .sgx-small { min-width: 36px; height: 36px; padding: 0; }
+.sgx-layer svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.sgx-layer-w { order: 10; flex: 1 1 0; min-width: 0; }
+.sgx-layer-v { order: 11; width: 44px; text-align: right; font-size: 13px; color: #bbb; }
+.sgx-layer-w { margin-left: 4px; }
+.sgx-layer::after { content: ''; order: 9; flex-basis: 100%; }
+.sgx-panel .sgx-text:disabled { opacity: 0.45; cursor: default; }

@@ -632,6 +632,7 @@
     // 4% of the height: a ball 60 mm tall gets a flat about 23 mm across.
     var cut = b[0] + 0.04 * (b[1] - b[0]);
     var hit = meshes.filter(function (m) { return m.computeWorldBound()[1] < cut; });
+    if (X.layers && !X.layers.guard(hit, flatten)) return;
     X.notify('Working...', 'info', null, true, 'print');
     X.shapes.manifold().then(function (w) {
       setTimeout(function () {
