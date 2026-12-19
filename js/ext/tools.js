@@ -23,7 +23,8 @@
     if (dl > 0) { ux = dir[0] / dl; uy = dir[1] / dl; uz = dir[2] / dl; }
     // the taper is per step and scaled by how far the step went, so a slow pull and a fast one
     // make the same horn
-    var k = taper * Math.min(1, dl / (0.25 * r));
+    // capped short of 1: a full pull onto the line squeezed the base's triangles flat (dark flecks)
+    var k = Math.min(taper, 0.85) * Math.min(1, dl / (0.25 * r));
     for (var p = 0; p < ids.length; p++) {
       var o = 3 * ids[p], x = v[o], y = v[o + 1], z = v[o + 2];
       var f = fall(Math.hypot(x - c[0], y - c[1], z - c[2]) / r) * mat[o + 2];
@@ -93,7 +94,8 @@
     var self;
     try {
       self = Drag.call(this, main) || this;
-      self._intensity = 0.5;
+      // 25: at 50 the first horn was already close to a needle
+      self._intensity = 0.25;
       self._radius = 80;
     } catch (err) {
       console.error('[sculptgl ext] Snake Hook', err);
