@@ -513,6 +513,18 @@
     // glTF vertex colors are linear; SculptGL's are the sRGB values on screen. Unconverted, the
     // red stripe came out pale pink in Mesh2Motion.
     var col = new Float32Array(m.colors), idx = new Uint32Array(m.tv);
+    // Thinning folds about 1 triangle in 80 over its neighbors, upside down. A viewer drawing both
+    // sides lights a reversed face from behind, and they showed as dark specks round the bumps
+    // (spec 342 Mac pass 17a). Each is turned to face the way its vertex normals point; where it
+    // lies and its UVs stay the same.
+    for (i = 0; i < idx.length; i += 3) {
+      var A = 3 * idx[i], B = 3 * idx[i + 1], C = 3 * idx[i + 2];
+      var ux = pos[B] - pos[A], uy = pos[B + 1] - pos[A + 1], uz = pos[B + 2] - pos[A + 2];
+      var vx = pos[C] - pos[A], vy = pos[C + 1] - pos[A + 1], vz = pos[C + 2] - pos[A + 2];
+      var d = (uy * vz - uz * vy) * (nor[A] + nor[B] + nor[C]) + (uz * vx - ux * vz) * (nor[A + 1] + nor[B + 1] + nor[C + 1]) +
+        (ux * vy - uy * vx) * (nor[A + 2] + nor[B + 2] + nor[C + 2]);
+      if (d < 0) { var keep = idx[i + 1]; idx[i + 1] = idx[i + 2]; idx[i + 2] = keep; }
+    }
     for (i = 0; i < col.length; i++) col[i] = col[i] <= 0.04045 ? col[i] / 12.92 : Math.pow((col[i] + 0.055) / 1.055, 2.4);
     var views = [pos, nor, png ? new Float32Array(m.uv) : col, idx], offsets = [], bin = 0;
     if (png) views.push(png);

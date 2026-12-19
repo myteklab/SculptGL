@@ -93,6 +93,9 @@
                 var lab = line.querySelector('.gui-label-side'), btn = line.querySelector('button');
                 var label = lab ? lab.textContent.trim() : (btn ? btn.textContent.trim() : text(line));
                 if (!label) return;
+                // The brush's stamp picture is labeled just "Texture" under Alpha, and on an exact
+                // match it came before Make a texture (Mac pass 17a).
+                if (group === 'Alpha' && label === 'Texture') label = 'Alpha texture';
                 out.push({
                     kind: 'setting', key: 'menu:' + slug(label), label: label,
                     path: [title, group].filter(Boolean).join(' > '),
