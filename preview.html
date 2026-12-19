@@ -35,7 +35,7 @@
   <div id='pv-hint'>Drag to turn it.</div>
   <div id='pv-loading'>Loading sculpt...</div>
   <script src='sculptgl.js?v=7'></script>
-  <script src='js/ext/core.js?v=3'></script>
+  <script src='js/ext/core.js?v=4'></script>
   <script>
   (function () {
     'use strict';
@@ -59,12 +59,15 @@
       return [r * (e.pageX - app._canvasOffsetLeft), r * (e.pageY - app._canvasOffsetTop)];
     }
 
-    var spinning = true, drag = null;
-    function spin() {
+    // The spin turns the view about the upright axis (X.turnView). It used camera.start/rotate,
+    // and start() with the pivot option on moves the pivot to the surface under the middle of
+    // the view, so every frame stepped the camera in until it was inside the sculpt.
+    var spinning = true, drag = null, last = 0;
+    function spin(t) {
       if (!spinning || !app) return;
-      var c = app.getCanvas(), cam = app.getCamera(), x = c.width / 2, y = c.height / 2;
-      cam.start(x, y);
-      cam.rotate(x + Math.max(1, c.width / 500), y);
+      var dt = last ? Math.min(100, t - last) : 16;
+      last = t;
+      window.sculptExt.turnView(app, dt * 2 * Math.PI / 12000);
       app.render();
       requestAnimationFrame(spin);
     }
@@ -106,20 +109,28 @@
       requestAnimationFrame(spin);
     }
 
+    // The page puts the screenshot in this frame's place; until it does, no "Loading" left up.
+    function unavailable() {
+      el('pv-loading').classList.add('pv-gone');
+      post('PREVIEW_UNAVAILABLE');
+    }
+
     function open(data) {
       // A save is a string: sglz1 (compressed) or the old plain base64. Anything else is a mesh
       // handed over by another app that was never saved here, and the screenshot shows it better.
       if (typeof data !== 'string' || !data || typeof window.loadProjectData !== 'function') {
-        post('PREVIEW_UNAVAILABLE');
+        unavailable();
         return;
       }
       Promise.resolve(window.loadProjectData(data)).then(function () {
-        if (window.sculptExt && window.sculptExt.blocked) { post('PREVIEW_UNAVAILABLE'); return; }
+        var X = window.sculptExt;
+        if (X.blocked || !app.getMeshes().length) { unavailable(); return; }
         app.onCanvasResize();
-        app.resetCameraMeshes(app.getMeshes());
+        X.frameTurn(app, app.getMeshes());
+        X.hideRing(app);
         app.render();
         done();
-      }, function () { post('PREVIEW_UNAVAILABLE'); });
+      }, unavailable);
     }
 
     window.addEventListener('message', function (e) {
@@ -127,15 +138,15 @@
       var msg = e.data || {};
       if (msg.type !== 'LOAD_PREVIEW' || started) return;
       started = true;
-      if (!app) { post('PREVIEW_UNAVAILABLE'); return; }
+      if (!app) { unavailable(); return; }
       try { open(msg.data); } catch (err) {
         console.warn('[sculptgl-preview] load failed', err);
-        post('PREVIEW_UNAVAILABLE');
+        unavailable();
       }
     });
 
     window.addEventListener('load', function () {
-      if (!webgl()) { post('PREVIEW_UNAVAILABLE'); return; }
+      if (!webgl()) { unavailable(); return; }
       try {
         app = new window.SculptGL();
         app.start();

@@ -1,7 +1,8 @@
 // Spin GIF (spec 337 D4): 36 frames of the sculpt turning once, saved to the student's Assets.
 // The meshes turn, not the camera, like a real turntable: about the upright axis through the
 // middle of the scene, lit from the same side the whole way round. Their matrices are put back
-// exactly afterward, and nothing is pushed on the undo stack.
+// exactly afterward, and nothing is pushed on the undo stack. The camera is framed on the whole
+// turn for the recording (X.frameTurn) and put back too.
 (function () {
   'use strict';
 
@@ -89,11 +90,13 @@
     // A stroke now would land on a turned mesh, so the view takes no input while it records.
     var shield = ui.h('div', 'sgx-shield');
     document.body.appendChild(shield);
-    var restored = false;
+    var camBack = X.frameTurn(a, meshes), ringBack = X.hideRing(a), restored = false;
     function restore() {
       if (restored) return;
       restored = true;
       meshes.forEach(function (m, k) { setMatrix(m, saved[k]); });
+      ringBack();
+      camBack();
       shield.remove();
       a.render();
     }

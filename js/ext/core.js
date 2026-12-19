@@ -231,6 +231,64 @@
 
   // A preview must come from a frame drawn now: render() waits on requestAnimationFrame,
   // which a hidden tab never runs.
+  // A turntable view (spin GIF, share preview): the camera framed on the sphere around
+  // everything the meshes sweep through in a turn about the scene's upright axis, at once rather
+  // than with the bundle's 200 ms glide, the student's view direction kept. resetCameraMeshes
+  // frames the box as it stands, so a shape off to the side left the frame as it swung forward.
+  // Returns a function that puts the camera back exactly.
+  X.frameTurn = function (app, meshes) {
+    var cam = app.getCamera(), b = app.computeBoundingBoxMeshes(meshes);
+    var c = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2], r = 0;
+    meshes.forEach(function (m) {
+      if (!m.isVisible()) return;
+      var w = m.computeWorldBound();
+      [w[0], w[3]].forEach(function (x) {
+        [w[2], w[5]].forEach(function (z) { r = Math.max(r, Math.hypot(x - c[0], z - c[2])); });
+      });
+    });
+    var radius = 1.05 * Math.hypot(r, (b[4] - b[1]) / 2) || 1;
+    var saved = [cam._center, cam._offset, cam._trans, cam._quatRot].map(function (v) { return Array.prototype.slice.call(v); });
+    var rotY = cam._rotY, pivot = cam._usePivot;
+    cam._usePivot = false;
+    cam.setPivot(c);
+    // moveToDelay's target with no delay: trans in the camera's own units, so frustumFit's
+    // fov/45 is already in it, and fit = 1/sin(half angle) puts a sphere just inside the view.
+    cam.setTrans([cam._offset[0], cam._offset[1], cam._offset[2] + radius * cam.computeFrustumFit()]);
+    return function () {
+      [cam._center, cam._offset, cam._trans, cam._quatRot].forEach(function (v, k) {
+        for (var i = 0; i < saved[k].length; i++) v[i] = saved[k][i];
+      });
+      cam._rotY = rotY;
+      cam._usePivot = pivot;
+      cam.setTrans(saved[2]);
+    };
+  };
+
+  // Turns the view about the world's upright axis through the camera's pivot. The quaternion
+  // gets q * rotY(a); _rotY moves with it so ORBIT mode (rotX * rotY) stays in step on the next drag.
+  X.turnView = function (app, a) {
+    var cam = app.getCamera(), q = cam._quatRot, s = Math.sin(a / 2), w = Math.cos(a / 2);
+    var x = q[0], y = q[1], z = q[2], qw = q[3];
+    q[0] = x * w - z * s;
+    q[1] = y * w + qw * s;
+    q[2] = z * w + x * s;
+    q[3] = qw * w - y * s;
+    if (typeof cam._rotY === 'number') cam._rotY += a;
+    cam.updateView();
+  };
+
+  // The tool's ring follows the pointer and is drawn after the scene, so it shows up in a
+  // picture of the scene. Off while a turntable is drawn; returns the way back.
+  X.hideRing = function (app) {
+    var sm = app._sculptManager;
+    if (!sm || sm.postRender.__off) return function () {};
+    var own = Object.prototype.hasOwnProperty.call(sm, 'postRender'), was = sm.postRender;
+    var off = function () {};
+    off.__off = true;
+    sm.postRender = off;
+    return function () { if (own) sm.postRender = was; else delete sm.postRender; };
+  };
+
   X.capturePreview = function () {
     var app = X.app();
     var canvas = document.getElementById('canvas');
