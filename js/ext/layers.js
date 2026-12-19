@@ -132,12 +132,6 @@
 
   // ---- save ----
 
-  function hash(V, n) {
-    var u = new Uint32Array(V.buffer, V.byteOffset, 3 * n), h = 2166136261;
-    for (var i = 0; i < u.length; i++) { h ^= u[i]; h = Math.imul(h, 16777619); }
-    return (h >>> 0).toString(16) + ':' + n;
-  }
-
   function toB64(arr) {
     var b = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength), s = '';
     for (var i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
@@ -151,63 +145,98 @@
   }
 
   // Only the vertices a layer moves are stored; B is not stored, it is V - sum w D on load.
-  // Sixteen positions spread over the shape, centered, for telling shapes of the same size apart
-  // when the exact hash does not match (positions came back a few bits off on a reload, Mac pass 15a).
-  function sample(V, n) {
-    var out = [], c = [0, 0, 0], k;
-    for (k = 0; k < 16; k++) {
-      var o = 3 * Math.floor(k * (n - 1) / 15);
-      out.push(V[o], V[o + 1], V[o + 2]);
-      c[0] += V[o] / 16; c[1] += V[o + 1] / 16; c[2] += V[o + 2] / 16;
-    }
-    for (k = 0; k < 48; k++) out[k] = Math.round((out[k] - c[k % 3]) * 1e5) / 1e5;
-    return out;
+  // A load reorders vertices (the bundle's Mesh.optimize, run by init, sorts them for the GPU
+  // cache), so a layer cannot be saved by vertex number. It is saved by the exact position of each
+  // vertex it moves; a load copies positions bit for bit, so they are found again in the new order.
+  // A 32-bit hash of a point's three float bit patterns; a lookup still compares the bits exactly,
+  // so two points sharing a hash cannot be mixed up. String keys took 1.3 s on a 300k shape.
+  function key(u, i) {
+    var h = Math.imul(u[3 * i] ^ Math.imul(u[3 * i + 1], 0x9e3779b1) ^ Math.imul(u[3 * i + 2], 0x85ebca77), 0xc2b2ae3d);
+    return (h ^ (h >>> 15)) >>> 0;
   }
 
-  function pickMesh(saved, meshes) {
-    var n = +String(saved.h).split(':')[1];
-    var same = meshes.filter(function (m) { return m.getNbVertices() === n; });
-    var exact = same.filter(function (m) { return hash(m.getVertices(), n) === saved.h; })[0];
-    if (exact || same.length < 2) return exact || same[0] || null;
-    if (!Array.isArray(saved.s)) return null;
-    var best = null, bestD = Infinity;
-    same.forEach(function (m) {
-      var q = sample(m.getVertices(), n), d = 0;
-      for (var k = 0; k < 48; k++) d += (q[k] - saved.s[k]) * (q[k] - saved.s[k]);
-      if (d < bestD) { bestD = d; best = m; }
-    });
-    return best;
+  function positionIndex(V, n) {
+    var u = new Uint32Array(V.buffer, V.byteOffset, 3 * n), map = new Map();
+    for (var i = 0; i < n; i++) {
+      var k = key(u, i), had = map.get(k);
+      if (had === undefined) map.set(k, i);
+      else if (typeof had === 'number') map.set(k, [had, i]);
+      else had.push(i);
+    }
+    return { map: map, u: u };
+  }
+
+  function samePoint(a, i, b, j) {
+    return a[3 * i] === b[3 * j] && a[3 * i + 1] === b[3 * j + 1] && a[3 * i + 2] === b[3 * j + 2];
   }
 
   function saveStack(st, V) {
     return {
-      h: hash(V, st.N), s: sample(V, st.N), sel: st.sel,
+      n: st.N, sel: st.sel,
       layers: st.layers.map(function (L) {
         var ids = [];
         for (var p = 0; p < L.ids.length; p++) {
           var o = 3 * L.ids[p];
           if (L.D[o] || L.D[o + 1] || L.D[o + 2]) ids.push(L.ids[p]);
         }
-        ids.sort(function (a, b) { return a - b; });
-        var d = new Float32Array(3 * ids.length);
-        for (var q = 0; q < ids.length; q++) d.set(L.D.subarray(3 * ids[q], 3 * ids[q] + 3), 3 * q);
-        return { name: L.name, w: L.w, on: L.on, ids: toB64(new Uint32Array(ids)), d: toB64(d) };
+        var pos = new Float32Array(3 * ids.length), big = 0, q;
+        for (q = 0; q < ids.length; q++) {
+          pos.set(V.subarray(3 * ids[q], 3 * ids[q] + 3), 3 * q);
+          for (var c = 0; c < 3; c++) big = Math.max(big, Math.abs(L.D[3 * ids[q] + c]));
+        }
+        // Offsets as 16-bit steps of the layer's largest move: positions have to be exact, offsets
+        // do not (B is rebuilt from what loads), and this kept a 3-layer 300k save under +40 percent.
+        var scale = big / 32767 || 1, d = new Int16Array(3 * ids.length);
+        for (q = 0; q < ids.length; q++) {
+          for (var k = 0; k < 3; k++) d[3 * q + k] = Math.round(L.D[3 * ids[q] + k] / scale);
+        }
+        return { name: L.name, w: L.w, on: L.on, p: toB64(pos), d: toB64(d), s: scale };
       })
     };
   }
 
-  function loadStack(saved, V, n) {
-    var st = { N: n, B: null, layers: [], sel: -1 };
+  // Where each saved vertex is now, or null when the shape does not hold them (another shape, or a
+  // changed one). Points that sit on the same spot are handed out in turn.
+  function locate(saved, V, n, index) {
+    if (saved.n !== n) return null;
+    var out = [], missing = 0, total = 0, map = index.map, mu = index.u;
     saved.layers.forEach(function (s) {
+      var pos = fromB64(s.p, Float32Array), u = new Uint32Array(pos.buffer), used = new Map(), at = [];
+      if (fromB64(s.d, Int16Array).length !== pos.length) throw new Error('layer data does not match');
+      for (var q = 0; q < pos.length / 3; q++) {
+        var k = key(u, q), hit = map.get(k), found = -1;
+        if (typeof hit === 'number') {
+          if (samePoint(mu, hit, u, q)) found = hit;
+        } else if (hit) {
+          // points on the very same spot are handed out in turn
+          var c = used.get(k) || 0, seen = 0;
+          for (var h = 0; h < hit.length && found < 0; h++) {
+            if (samePoint(mu, hit[h], u, q) && seen++ === c % hit.length) found = hit[h];
+          }
+          if (found < 0) for (var h2 = 0; h2 < hit.length && found < 0; h2++) if (samePoint(mu, hit[h2], u, q)) found = hit[h2];
+          used.set(k, c + 1);
+        }
+        if (found < 0) missing++;
+        at.push(found);
+      }
+      total += at.length;
+      out.push(at);
+    });
+    return missing > 0.01 * total ? null : out;
+  }
+
+  function loadStack(saved, V, n, where) {
+    var st = { N: n, B: null, layers: [], sel: -1 };
+    saved.layers.forEach(function (s, li) {
       var L = newLayer(n, String(s.name || 'Layer').slice(0, 40));
       L.w = Math.max(0, Math.min(1.5, +s.w || 0));
       L.on = s.on !== false;
-      var ids = fromB64(s.ids, Uint32Array), d = fromB64(s.d, Float32Array);
-      if (d.length !== 3 * ids.length) throw new Error('layer data does not match');
-      for (var q = 0; q < ids.length; q++) {
-        if (ids[q] >= n) throw new Error('layer vertex out of range');
-        L.D.set(d.subarray(3 * q, 3 * q + 3), 3 * ids[q]);
-        touch(L, ids[q]);
+      var d = fromB64(s.d, Int16Array), sc = +s.s || 0, at = where[li];
+      for (var q = 0; q < at.length; q++) {
+        if (at[q] < 0) continue;
+        var o = 3 * at[q];
+        L.D[o] = d[3 * q] * sc; L.D[o + 1] = d[3 * q + 1] * sc; L.D[o + 2] = d[3 * q + 2] * sc;
+        touch(L, at[q]);
       }
       st.layers.push(L);
     });
@@ -221,7 +250,7 @@
   var M = {
     weight: weight, newLayer: newLayer, makeStack: makeStack, absorb: absorb, compose: compose, residual: residual,
     addLayer: addLayer, deleteLayer: deleteLayer, mergeDown: mergeDown, mergeAll: mergeAll,
-    hash: hash, saveStack: saveStack, loadStack: loadStack, pickMesh: pickMesh, MAX: MAX
+    saveStack: saveStack, loadStack: loadStack, locate: locate, positionIndex: positionIndex, MAX: MAX
   };
   if (typeof module !== 'undefined' && module.exports && typeof window === 'undefined') { module.exports = M; return; }
 
@@ -691,18 +720,27 @@
         var st = stackOf(m);
         if (st && st.layers.length) out.push(saveStack(st, m.getVertices()));
       });
-      return out.length ? { v: 1, meshes: out } : null;
+      return out.length ? { v: 2, meshes: out } : null;
     },
     load: function (v) {
       pending = [];
-      if (!v || !Array.isArray(v.meshes) || !a()) return;
-      var meshes = a().getMeshes().slice(), lost = 0;
+      // v1 saved vertex numbers, which a load reorders; only dev test projects have it
+      if (!v || v.v !== 2 || !Array.isArray(v.meshes) || !a()) return;
+      var free = a().getMeshes().slice(), lost = 0, maps = new Map();
       v.meshes.forEach(function (s) {
-        var n = +String(s.h).split(':')[1];
-        var m = pickMesh(s, meshes.filter(function (x) { return !x._sgxLayers; }));
-        if (!m) { lost++; return; }
-        try { m._sgxLayers = loadStack(s, m.getVertices(), n); }
-        catch (err) { console.error('[sculptgl ext] layers', err); lost++; }
+        var found = null;
+        for (var i = 0; i < free.length && !found; i++) {
+          var m = free[i], n = m.getNbVertices();
+          if (n !== s.n) continue;
+          if (!maps.has(m)) maps.set(m, positionIndex(m.getVertices(), n));
+          try {
+            var where = locate(s, m.getVertices(), n, maps.get(m));
+            if (where) found = { m: m, st: loadStack(s, m.getVertices(), n, where) };
+          } catch (err) { console.error('[sculptgl ext] layers', err); }
+        }
+        if (!found) { lost++; return; }
+        found.m._sgxLayers = found.st;
+        free.splice(free.indexOf(found.m), 1);
       });
       if (lost) X.notify('The layers of ' + (lost === 1 ? 'one shape' : lost + ' shapes') +
         ' could not be opened, so that shape opens without them.', 'info', null, false, 'layers');
