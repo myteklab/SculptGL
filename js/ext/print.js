@@ -951,12 +951,20 @@
 
   // Never above the tool bar's top: growing upward it covered the Scene and History menus. A
   // long list scrolls inside the panel instead.
+  // The heavy-model note sat over Make a texture (Mac pass 18a): like the layers panel, this one
+  // ends above any note it overlaps, and scrolls if that leaves too little room.
   function placePanel() {
     var bar = X.ui.bar(), r = bar.getBoundingClientRect(), b = openBtn.getBoundingClientRect();
-    var top = Math.max(r.top, Math.min(b.top, window.innerHeight - panel.offsetHeight - 8));
     panel.style.left = (r.right + 8) + 'px';
+    var limit = window.innerHeight - 8, pr = panel.getBoundingClientRect();
+    Array.prototype.forEach.call(document.querySelectorAll('.sgx-notes > :not([hidden])'), function (n) {
+      var nr = n.getBoundingClientRect();
+      if (nr.height && nr.left < pr.right && nr.right > pr.left) limit = Math.min(limit, nr.top - 8);
+    });
+    panel.style.maxHeight = '';
+    var top = Math.max(r.top, Math.min(b.top, limit - panel.offsetHeight));
     panel.style.top = top + 'px';
-    panel.style.maxHeight = (window.innerHeight - top - 8) + 'px';
+    panel.style.maxHeight = Math.max(120, limit - top) + 'px';
   }
 
   X.addTail('print', {

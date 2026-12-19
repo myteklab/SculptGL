@@ -107,11 +107,34 @@
     } catch (err) { return null; }
   }
 
+  // The bundle writes the Resolution level on screen, so a save made a level down lost the detail
+  // above it. The levels above are brought up to date the way the slider does on the way up
+  // (higherSynthesis), the finest is written, and the 'levels' tail rebuilds the rest on load.
+  // Not with layers (their offsets belong to the level on screen) or when only the level on
+  // screen has texture corners (texpaint.js).
+  function finest(m) {
+    var L = m && m._meshes;
+    m && (m._sgxSavedLevels = null);
+    if (!L || L.length < 2) return m;
+    var top = L[L.length - 1];
+    if (m._sel !== L.length - 1) {
+      if (X.layers && X.layers.has && X.layers.has(m)) return m;
+      if (m.hasUV() && !top.hasUV()) return m;
+      for (var k = m._sel; k < L.length - 1; k++) L[k + 1].higherSynthesis(L[k]);
+    }
+    // Each level's points are the first points of the level above (addLevel), so the finest level
+    // and the coarsest level's faces rebuild them all exactly. Not for levels made by Reverse
+    // (mapped points) or with texture corners, which the rebuild would not carry.
+    var plain = L.every(function (l) { return !l.hasUV() && !(l.getEvenMapping && l.getEvenMapping()); });
+    if (plain) m._sgxSavedLevels = { n: L.length, sel: m._sel, base: L[0] };
+    return top;
+  }
+
   X.exportSGL = function () {
     var app = X.app();
     var meshes = app && app.getMeshes();
     if (!meshes || !meshes.length || !window.__sgExport) return null;
-    var blob = window.__sgExport.exportSGL(meshes, app);
+    var blob = window.__sgExport.exportSGL(meshes.map(finest), app);
     var tail = blob && tailBytes();
     return tail ? new Blob([blob, tail]) : blob;
   };
@@ -156,6 +179,7 @@
   // plain base64 form, which every version opens.
   function serialize() {
     if (X.blocked || X.loading) return Promise.resolve(null);
+    if (tooBig()) return Promise.resolve(null);
     X.emit('serialize');
     var blob = X.exportSGL();
     if (!blob) return Promise.resolve(null);
@@ -170,15 +194,38 @@
   }
   X.serialize = serialize;
 
+  // The platform keeps 100 MB of project data. The save's bytes before gzip are known exactly, and
+  // a sculpt gzips to no less than about a third of them (positions barely shrink), so past 250 MB
+  // the save cannot fit: building it anyway froze the page for seconds on every autosave.
+  X.SAVE_LIMIT = 100 * 1024 * 1024;
+  X.rawSaveBytes = function () {
+    var app = X.app(), meshes = app && app.getMeshes(), n = 36;
+    (meshes || []).forEach(function (m) {
+      var L = m._meshes, r = L && L.length > 1 ? L[L.length - 1] : m, v = r.getNbVertices(), f = r.getNbFaces();
+      n += 124 + 36 * v + 16 * f;
+      if (r.hasUV()) n += 8 * r.getNbTexCoords() + 16 * f;
+    });
+    return n;
+  };
+  function tooBig() {
+    // a check that fails must never stop a save
+    var raw = 0;
+    try { raw = X.rawSaveBytes(); } catch (err) { return false; }
+    if (raw * 0.3 * 4 / 3 <= X.SAVE_LIMIT) return false;
+    X.saveFailed('Project data too large');
+    return true;
+  }
+
   // Same steps as the bundle's own loadProjectData, from an ArrayBuffer instead of base64.
   X.loadSGL = function (buffer) {
     var app = X.app();
     var keep = app._autoMatrix;
     app._autoMatrix = false;
     app.clearScene();
-    app.loadScene(buffer, 'sgl');
+    var tail = X.readTail(new Uint8Array(buffer));
+    keepOrder(tail && tail.levels, function () { app.loadScene(buffer, 'sgl'); });
     app._autoMatrix = keep;
-    X.applyTail(X.readTail(new Uint8Array(buffer)));
+    X.applyTail(tail);
     var sm = app.getStateManager && app.getStateManager();
     if (sm && sm.reset) sm.reset();
     setTimeout(function () { app.render(); }, 50);
@@ -212,8 +259,9 @@
     window.loadProjectData = function (data) {
       if (typeof data === 'string' && data.indexOf(PREFIX) === 0) return loadCompressed(data);
       X.blocked = null;
-      var result = origLoad(data);
-      if (typeof data === 'string') X.applyTail(tailFromBase64(data));
+      var tail = typeof data === 'string' ? tailFromBase64(data) : null, result;
+      keepOrder(tail && tail.levels, function () { result = origLoad(data); });
+      if (typeof data === 'string') X.applyTail(tail);
       return result;
     };
     window.loadProjectData.__ext = true;
@@ -362,11 +410,90 @@
     var m = String(message || '');
     // The platform shows its own dialog for these two.
     if (/newer version|trash/i.test(m)) return;
+    if (/too large/i.test(m)) {
+      X.notify('This sculpt is too big to save: the limit is 100 MB. Your work is still here. To save it, ' +
+        'make it lighter: in Topology, go down a level in Resolution and click Delete higher, or use Remesh.',
+        'error', null, true, 'save');
+      return;
+    }
     X.notify('Saving did not work' + (m ? ' (' + m + ')' : '') +
       '. Your work is still here and is kept on this computer. Try Save again in a minute.', 'error', null, true, 'save');
   };
   X.on('saved', function () { X.hideNote('save'); });
   X.on('loaded', function (info) { if (!info || !info.data) X.applyTail(null); });
+
+  // Registered here, first, so the levels are back before the layers and the texture load onto
+  // the shape. The save holds the finest level (finest above) and the coarsest level's faces:
+  // addLevel makes the same topology again, the finest level's points go on top, and the slider
+  // goes down to the level the student was on, which works out each level below from the one above.
+  function u32ToBase64(a) {
+    var b = new Uint8Array(a.buffer, a.byteOffset, a.byteLength), out = '';
+    for (var i = 0; i < b.length; i += 0x8000) out += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+    return btoa(out);
+  }
+
+  // The bundle reorders a loaded shape's points for the GPU (Mesh.OPTIMIZE). A save with levels
+  // needs them in saved order, where the first points of the finest level are the coarsest.
+  function keepOrder(levels, load) {
+    var Base = window.__sgMesh && Object.getPrototypeOf(window.__sgMesh);
+    if (!levels || !Base || Base.OPTIMIZE !== true) return load();
+    Base.OPTIMIZE = false;
+    try { load(); } finally { Base.OPTIMIZE = true; }
+  }
+
+  function rebuild(app, m, e) {
+    var Mesh = window.__sgMesh, Multi = window.__sgMulti;
+    var f1 = new Uint32Array(base64ToBytes(e.f).buffer), v1 = e.v;
+    if (!Mesh || !Multi || m.isDynamic || (m._meshes && m._meshes.length > 1) || f1.length % 4 || v1 > m.getNbVertices()) return;
+    var base = new Mesh(m.getGL());
+    base.setID(m.getID());
+    base.setRenderData(m.getRenderData());
+    base.setTransformData(m.getTransformData());
+    base.setVertices(m.getVertices().slice(0, 3 * v1));
+    base.setColors(m.getColors().slice(0, 3 * v1));
+    base.setMaterials(m.getMaterials().slice(0, 3 * v1));
+    base.setFaces(f1);
+    keepOrder(true, function () { base.init(); });
+    var mm = new Multi(base);
+    for (var k = 1; k < e.n; k++) mm.addLevel();
+    var top = mm.getCurrentMesh(), F = m.getFaces(), G = top.getFaces(), nf = m.getNbFaces();
+    // the same points and faces as the save, or the shape stays as it loaded
+    if (top.getNbVertices() !== m.getNbVertices() || top.getNbFaces() !== nf) return;
+    for (var i = 0; i < 4 * nf; i++) if (F[i] !== G[i]) return;
+    var n3 = 3 * m.getNbVertices();
+    top.getVertices().set(m.getVertices().subarray(0, n3));
+    top.getColors().set(m.getColors().subarray(0, n3));
+    top.getMaterials().set(m.getMaterials().subarray(0, n3));
+    mm.updateGeometry();
+    mm.updateDuplicateColorsAndMaterials();
+    mm.updateBuffers();
+    var want = Math.min(Math.max(0, e.sel | 0), mm._meshes.length - 1);
+    while (mm._sel > want) mm.lowerLevel();
+    app.replaceMesh(m, mm);
+  }
+
+  X.addTail('levels', {
+    save: function () {
+      var app = X.app(), out = [];
+      (app ? app.getMeshes() : []).forEach(function (m, i) {
+        var s = m._sgxSavedLevels;
+        if (s) out.push({ i: i, n: s.n, sel: s.sel, v: s.base.getNbVertices(), f: u32ToBase64(s.base.getFaces().subarray(0, 4 * s.base.getNbFaces())) });
+      });
+      return out.length ? out : null;
+    },
+    load: function (v) {
+      var app = X.app();
+      if (!Array.isArray(v) || !app) return;
+      v.forEach(function (e) {
+        var m = app.getMeshes()[e.i];
+        if (!m || !(e.n > 1) || typeof e.f !== 'string') return;
+        try { rebuild(app, m, e); } catch (err) { console.error('[sculptgl ext] levels', err); }
+      });
+      var g = X.gui(), topo = g && g._ctrlTopology;
+      if (topo && topo.updateMesh) topo.updateMesh();
+      app.render();
+    }
+  });
 
   // Ctrl+Z with Shift reached the bundle as plain undo, and the bundle reads only Ctrl, so on a Mac
   // Cmd+Z did nothing. Capture runs before its window listener.

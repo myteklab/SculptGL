@@ -378,15 +378,19 @@
     });
     function end() {
       if (!start) return;
-      var app = X.app(), g = X.gui();
+      var app = X.app();
       if (moved && app) {
         app.onDeviceUp();
         app.getCamera().setUsePivot(start.pivot);
       }
-      else if (g && g._ctrlCamera) {
-        if (start.view === 'top') g._ctrlCamera.resetTop();
-        else if (start.view === 'front') g._ctrlCamera.resetFront();
-        else if (start.view === 'side') g._ctrlCamera.resetLeft();
+      else if (app && start.view) {
+        // The camera menu's buttons toggle: Front again turns to the back, and the first view is
+        // already the front (Mac pass 18a). The cube always looks at the side it names.
+        var cam = app.getCamera();
+        if (start.view === 'top') cam.resetViewTop();
+        else if (start.view === 'front') cam.resetViewFront();
+        else if (start.view === 'side') cam.resetViewLeft();
+        app.render();
       }
       if (app) app._focusGui = true;
       start = null;
@@ -456,6 +460,53 @@
       }
     }, 250);
   }
+  // ---- what a reload keeps (Mac pass 18a) ----
+  // Symmetry, each tool's size and strength, and the view. The bundle saves none of them, so a
+  // reload opened on the back of the sculpt with Symmetry on and every brush at its first size.
+  X.addTail('settings', {
+    save: function () {
+      var sm = manager(), app = X.app(), cam = app && app.getCamera();
+      if (!sm || !cam) return null;
+      var tools = [];
+      for (var i = 0; sm.getTool(i); i++) {
+        var t = sm.getTool(i);
+        tools.push(t._radius === undefined ? null : [t._radius, t._intensity]);
+      }
+      var out = { sym: !!sm._symmetry, tools: tools };
+      if (cam._quatRot && cam._trans && cam._center && cam._offset) {
+        out.view = { q: Array.from(cam._quatRot), t: Array.from(cam._trans), c: Array.from(cam._center), o: Array.from(cam._offset) };
+      }
+      return out;
+    },
+    load: function (v) {
+      var sm = manager(), sc = sculpting(), app = X.app();
+      if (!v || !sm || !app) return;
+      if (typeof v.sym === 'boolean' && sm._symmetry !== v.sym) {
+        if (sc && sc._ctrlSymmetry) sc._ctrlSymmetry.setValue(v.sym);
+        else sm._symmetry = v.sym;
+      }
+      (v.tools || []).forEach(function (r, i) {
+        var t = sm.getTool(i), g = toolGui(i);
+        if (!t || !r || !(r[0] > 0)) return;
+        t._radius = r[0];
+        if (r[1] >= 0) t._intensity = r[1];
+        if (g && g._ctrlRadius) g._ctrlRadius.setValue(r[0], true);
+        if (g && g._ctrlIntensity && r[1] >= 0) g._ctrlIntensity.setValue(Math.round(r[1] * 100), true);
+      });
+      var w = v.view, ok4 = function (a, n) { return Array.isArray(a) && a.length === n && a.every(isFinite); };
+      if (w && ok4(w.q, 4) && ok4(w.t, 3) && ok4(w.c, 3) && ok4(w.o, 3)) {
+        // the load turns the camera to the front over 200 ms (Camera.setMode), so after that
+        setTimeout(function () {
+          var cam = app.getCamera();
+          for (var k in cam._timers) { clearInterval(cam._timers[k]); delete cam._timers[k]; }
+          cam._quatRot = w.q.slice(); cam._trans = w.t.slice(); cam._center = w.c.slice(); cam._offset = w.o.slice();
+          cam.updateView();
+          app.render();
+        }, 350);
+      }
+    }
+  });
+
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();
 })();

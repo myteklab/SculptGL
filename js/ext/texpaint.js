@@ -324,9 +324,17 @@
     var push = tool.pushState, paint = tool.paint, all = tool.paintAll, pick = tool.pickColor, end = tool.end;
     // Painting the image moves no points, so the octree needs no rebalancing: on a 6M face shape
     // that is most of a second at the end of every stroke.
+    // The picker takes one color and turns itself off (the bundle's PaintTool.end), as eyedroppers
+    // do; pass 18a read the box unticking as a fault, so a note says what happened.
     tool.end = function () {
-      if (!painting(this.getMesh())) return end.apply(this, arguments);
-      this._pickColor = false;
+      var picked = this._pickColor, out;
+      if (!painting(this.getMesh())) out = end.apply(this, arguments);
+      else this._pickColor = false;
+      if (picked) {
+        X.notify('Color picked. Your next stroke paints with it. To pick another, tick Material / Color picker again.',
+          'info', null, false, 'pick');
+      }
+      return out;
     };
     tool.pushState = function (force) {
       var m = this.getMesh();
