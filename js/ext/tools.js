@@ -103,8 +103,13 @@
   SnakeHook.prototype = Object.create(Drag.prototype);
   SnakeHook.prototype.constructor = SnakeHook;
   // the bundle's Drag: drag(ids, center, radius2, symmetric, picking)
+  var snakeNoted = false;
   SnakeHook.prototype.drag = function (ids, c, r2, sym, picking) {
     var mesh = this.getMesh(), dir = sym ? this._dragDirSym : this._dragDir;
+    if (!snakeNoted && !mesh.isDynamic) {
+      snakeNoted = true;
+      X.notify('Turn on Dynamic topology to keep long pulls smooth.', 'info', null, false, 'brush');
+    }
     snakeMove(mesh.getVertices(), mesh.getMaterials(), ids, c, Math.sqrt(r2), dir, this._intensity,
       picking && picking.getAlpha ? function (x, y, z) { return picking.getAlpha(x, y, z); } : null);
   };
@@ -117,8 +122,6 @@
       self._negative = false;
       self._intensity = 0.5;
       self._radius = 40;
-      self._last = null;
-      self._dir = null;
     } catch (err) {
       console.error('[sculptgl ext] Clay Strips', err);
       return new Flatten(main);
@@ -130,26 +133,29 @@
   // the bundle's Flatten: flatten(ids, areaNormal, areaCenter, pickPoint, radius2, intensity, picking)
   ClayStrips.prototype.flatten = function (ids, n, c, at, r2, intensity, picking) {
     var mesh = this.getMesh(), r = Math.sqrt(r2);
-    // the strip lies along the way the brush is going; a new stroke (a jump) starts fresh
-    var t = null;
-    if (this._last) {
-      var d = [at[0] - this._last[0], at[1] - this._last[1], at[2] - this._last[2]];
+    // The strip lies along the way the brush is going; a new stroke (a jump) starts fresh. With
+    // Symmetry the bundle strokes the mirrored side between steps, so each side keeps its own.
+    var side = picking || this;
+    if (!side._sgxClay) side._sgxClay = { last: null, dir: null };
+    var st = side._sgxClay, t = null;
+    if (st.last) {
+      var d = [at[0] - st.last[0], at[1] - st.last[1], at[2] - st.last[2]];
       var jump = Math.hypot(d[0], d[1], d[2]);
       if (jump < 2 * r && jump > 1e-6 * r) {
         var dn = d[0] * n[0] + d[1] * n[1] + d[2] * n[2];
         d = [d[0] - dn * n[0], d[1] - dn * n[1], d[2] - dn * n[2]];
         var l = Math.hypot(d[0], d[1], d[2]);
         if (l > 1e-9) t = [d[0] / l, d[1] / l, d[2] / l];
-      } else if (jump >= 2 * r) this._dir = null;
+      } else if (jump >= 2 * r) st.dir = null;
     }
-    if (!t && this._dir) {
-      var dd = this._dir[0] * n[0] + this._dir[1] * n[1] + this._dir[2] * n[2];
-      var q = [this._dir[0] - dd * n[0], this._dir[1] - dd * n[1], this._dir[2] - dd * n[2]], ql = Math.hypot(q[0], q[1], q[2]);
+    if (!t && st.dir) {
+      var dd = st.dir[0] * n[0] + st.dir[1] * n[1] + st.dir[2] * n[2];
+      var q = [st.dir[0] - dd * n[0], st.dir[1] - dd * n[1], st.dir[2] - dd * n[2]], ql = Math.hypot(q[0], q[1], q[2]);
       if (ql > 1e-6) t = [q[0] / ql, q[1] / ql, q[2] / ql];
     }
     if (!t) t = across(n);
-    this._dir = t;
-    this._last = [at[0], at[1], at[2]];
+    st.dir = t;
+    st.last = [at[0], at[1], at[2]];
     clayMove(mesh.getVertices(), mesh.getMaterials(), ids, c, n, t, r, 0.25 * r * Math.max(0.05, intensity), 0.5,
       this._negative, picking && picking.getAlpha ? function (x, y, z) { return picking.getAlpha(x, y, z); } : null);
   };
@@ -161,7 +167,13 @@
     return {
       _ctrls: [],
       init: function (tool, fold, main) {
-        TG.tools[from].init.call(this, tool, fold, main);
+        // the GUI builds every tool's panel at start, so a throw here would stop the app too
+        try {
+          TG.tools[from].init.call(this, tool, fold, main);
+        } catch (err) {
+          console.error('[sculptgl ext] tools panel', err);
+          return;
+        }
         var self = this;
         (drop || []).sort(function (a, b) { return b - a; }).forEach(function (k) {
           var c = self._ctrls.splice(k, 1)[0];
