@@ -38,7 +38,8 @@
   }
 
   var PRESETS = [
-    ['Clay strips', 'Brush with a square stamp that builds up, for blocking in big forms', function () {
+    ['Clay strips', 'Builds up in flat bands, for blocking in big forms', function () {
+      if (X.tools) { var c = useTool(X.tools.CLAY); digOff(c); setStrength(c, 50); return; }
       var t = useTool(T.BRUSH);
       pickAlpha(t.gui, /square/i);
       var acc = ctrl(t.gui, /^Accumulate/);
@@ -46,8 +47,8 @@
       digOff(t);
       setStrength(t, 50);
     }],
-    ['Snake hook', 'Drag that adds detail as it pulls, for horns, tails and tentacles', function () {
-      useTool(T.DRAG);
+    ['Snake hook', 'Pulls out horns, tails and tentacles, adding detail as it pulls', function () {
+      useTool(X.tools ? X.tools.SNAKE : T.DRAG);
       var app = X.app(), g = X.gui(), topo = g && g._ctrlTopology, mesh = app && app.getMesh();
       if (mesh && !mesh.isDynamic && topo && topo._ctrlDynamic) {
         topo._ctrlDynamic.setValue(true);

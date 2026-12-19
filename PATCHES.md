@@ -14,5 +14,7 @@ that occurs exactly once. To carry them onto another copy of the bundle, check t
 | 5 | spec 337 B4 | Lets the stroke stabilizer move the brush point after `onDeviceMove` reads the pointer and before it sculpts | `this.setMousePosition(e);var t=this._mouseX,r=this._mouseY,i=this._action,n=this.getSpeedFactor();` | `this.setMousePosition(e),window.__sgSteady&&window.__sgSteady(this);var t=this._mouseX,r=this._mouseY,i=this._action,n=this.getSpeedFactor();` |
 | 6 | spec 337 C1 | Exposes the Multimesh class so new starter shapes are wrapped the way `addCube` wraps its mesh (sculptable, subdividable) | `,zr=Nr` | `,zr=window.__sgMulti=Nr` |
 | 7 | spec 337 C2 | Exposes the Mesh class so a boolean or mirror result is built the way the importers build one (vertices, faces, colors, materials, then init) | `gt=Array.prototype.slice;ot.createGrid=` | `gt=Array.prototype.slice;window.__sgMesh=Pe;ot.createGrid=` |
+| 8 | spec 342 F | Exposes the tool class list, which the sculpt manager and the GUI both loop over, so Snake Hook and Clay Strips (`js/ext/tools.js`) become real tools | `var St=Et,` | `var St=window.__sgTools=Et,` |
+| 9 | spec 342 F | Exposes the string tables, so the two new tools have their names in the Sculpting menu instead of a "No TR found" error | `u.languages={english:a,` | `u.languages=window.__sgTR={english:a,` |
 
 New behavior goes in `js/ext/`, not here.

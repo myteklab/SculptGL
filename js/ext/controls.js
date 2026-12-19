@@ -9,9 +9,11 @@
   // The bundle's Action and Tools enums.
   var A = { NOTHING: 0, SCULPT_EDIT: 2 };
   var T = { BRUSH: 0, INFLATE: 1, TWIST: 2, SMOOTH: 3, FLATTEN: 4, PINCH: 5, CREASE: 6, DRAG: 7, PAINT: 8,
-    MOVE: 9, MASKING: 10, LOCALSCALE: 11, TRANSFORM: 12 };
+    MOVE: 9, MASKING: 10, LOCALSCALE: 11, TRANSFORM: 12, SNAKE: 13, CLAY: 14 };
   var NAMES = ['Brush', 'Inflate', 'Twist', 'Smooth', 'Flatten', 'Pinch', 'Crease', 'Drag', 'Paint', 'Move',
-    'Mask', 'Local scale', 'Transform'];
+    'Mask', 'Local scale', 'Transform', 'Snake Hook', 'Clay Strips'];
+  // tooltips for the two tools tools.js adds; the bundle's own are named only
+  var TIPS = { 13: 'Snake Hook: pull out horns, tails and spikes', 14: 'Clay Strips: build up in flat layers' };
 
   var ICON = {
     0: 'M4 17c3-6 6-8 9-6s3 6 7 2',
@@ -25,6 +27,8 @@
     9: 'M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3',
     10: 'M4 4h16v16H4zM4 20L20 4M4 14l10-10M10 20l10-10',
     12: 'M6 6h12v12H6zM3 3h5v5H3zM16 16h5v5h-5zM16 3h5v5h-5zM3 16h5v5H3z',
+    13: 'M4 20c1-5 4-7 8-8s7-4 8-9M17 3l3 0 0 3',
+    14: 'M3 8h18v3H3zM3 14h18v3H3z',
     undo: 'M9 5L4 10l5 5M4 10h9a5 5 0 0 1 0 10h-3',
     redo: 'M15 5l5 5-5 5M20 10h-9a5 5 0 0 0 0 10h3',
     hand: 'M8 13V6a1.5 1.5 0 0 1 3 0v5M11 11V4.5a1.5 1.5 0 0 1 3 0V11M14 11V6a1.5 1.5 0 0 1 3 0v8a6 6 0 0 1-6 6h-1a5 5 0 0 1-4-2l-3-4a1.5 1.5 0 0 1 2.3-1.9L8 14',
@@ -32,8 +36,8 @@
     zoomOut: 'M10 3a7 7 0 1 0 .01 0M15 15l6 6M7 10h6',
     reset: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5'
   };
-  var BAR_TOOLS = [T.BRUSH, T.INFLATE, T.SMOOTH, T.FLATTEN, T.PINCH, T.CREASE, T.DRAG, T.MOVE, T.PAINT, T.MASKING,
-    T.TRANSFORM];
+  var BAR_TOOLS = [T.BRUSH, T.CLAY, T.INFLATE, T.SMOOTH, T.FLATTEN, T.PINCH, T.CREASE, T.DRAG, T.SNAKE, T.MOVE, T.PAINT,
+    T.MASKING, T.TRANSFORM];
 
   function svg(path, size) {
     return '<svg viewBox="0 0 24 24" width="' + (size || 24) + '" height="' + (size || 24) + '" aria-hidden="true">' +
@@ -106,8 +110,11 @@
   function buildBar() {
     bar = h('div', 'sgx-bar');
     var tools = h('div', 'sgx-tools');
+    // the two added tools only when tools.js registered them with the bundle
+    BAR_TOOLS = BAR_TOOLS.filter(function (i) { return i < T.SNAKE || (window.__sgTools && window.__sgTools[i]); });
     BAR_TOOLS.forEach(function (i) {
       var b = button('sgx-tool', ICON[i], NAMES[i]);
+      if (TIPS[i]) b.title = TIPS[i];
       b.addEventListener('click', function () {
         var sc = sculpting();
         if (sc) sc._ctrlSculpt.setValue(i);
