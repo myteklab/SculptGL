@@ -568,7 +568,10 @@
   function toggle(on) {
     panel.hidden = on === undefined ? !panel.hidden : !on;
     X.ui.setPressed(openBtn, !panel.hidden);
-    if (!panel.hidden) placePanel();
+    if (!panel.hidden) {
+      X.hideNote('hint');
+      placePanel();
+    }
   }
 
   function placePanel() {

@@ -7,6 +7,9 @@
 
   var TRI = 4294967295;
   var BED = 200, MIN_WALL = 0.8, TOUCH = 0.2;
+  // Flat means flat: within 0.02 mm. At 0.2 mm the bottom cap of a 60 mm ball came to 38 mm²
+  // and passed as a base.
+  var FLAT = 0.02;
 
   // ---- geometry, plain arrays ----
 
@@ -185,8 +188,10 @@
     return d > 0 ? d : -1;
   }
 
+  var hitAt = -1;
   function cast(p, ox, oy, oz, dx, dy, dz, skip) {
     var h = p.tree, ix = 1 / dx, iy = 1 / dy, iz = 1 / dz, best = Infinity, stack = [0];
+    hitAt = -1;
     while (stack.length) {
       var nd = stack.pop();
       if (!hitBox(h.box, nd, ox, oy, oz, ix, iy, iz, best)) continue;
@@ -195,7 +200,7 @@
           var t = h.order[i];
           if (t === skip) continue;
           var d = hitTri(p, t, ox, oy, oz, dx, dy, dz);
-          if (d > 0 && d < best) best = d;
+          if (d > 0 && d < best) { best = d; hitAt = t; }
         }
       } else {
         stack.push(nd + 1, h.right[nd]);
@@ -213,12 +218,14 @@
     return len < 1e-12 ? null : [nx / len, ny / len, nz / len, len / 2];
   }
 
-  // Wall thickness from rays fired straight in from sampled triangles, about 2000 in all.
+  // Wall thickness from rays fired straight in from sampled triangles, about 2000 in all. Only a
+  // hit on the far wall counts: at an edge the ray grazes the face beside it, which read a
+  // 0.6 mm slab as 0.01 mm thick.
   function walls(prep, minWall) {
     var total = prep.parts.reduce(function (n, p) { return n + p.tv.length / 3; }, 0);
     var stride = Math.max(1, Math.floor(total / 2000));
-    var thinnest = Infinity, thinArea = 0, sampled = 0, seen = 0;
-    var flags = prep.parts.map(function (p) { return new Uint8Array(p.nv); });
+    var thinnest = Infinity, thinArea = 0, sampled = 0, seen = 0, surface = 0, count = 0;
+    var spots = prep.parts.map(function () { return []; });
     prep.parts.forEach(function (p, pi) {
       if (!p.tree) p.tree = buildTree(p);
       var P = p.pos, tv = p.tv;
@@ -232,16 +239,49 @@
         var oz = (P[a + 2] + P[b + 2] + P[c + 2]) / 3 - n[2] * 1e-4;
         var d = cast(p, ox, oy, oz, -n[0], -n[1], -n[2], t);
         if (!isFinite(d)) continue;
+        var far = normalOf(p, hitAt);
+        if (!far || -(far[0] * n[0] + far[1] * n[1] + far[2] * n[2]) < 0.5) continue;
         d += 1e-4;
         sampled += n[3];
+        count++;
         if (d < thinnest) thinnest = d;
         if (d < minWall) {
           thinArea += n[3];
-          flags[pi][tv[3 * t]] = flags[pi][tv[3 * t + 1]] = flags[pi][tv[3 * t + 2]] = 1;
+          spots[pi].push(ox, oy, oz);
         }
       }
+      for (var t2 = 0; t2 < tv.length / 3; t2++) { var n2 = normalOf(p, t2); if (n2) surface += n2[3]; }
     });
+    // Each sample stands for the patch around it, so Show me colors patches, not dots.
+    var reach = count ? 1.2 * Math.sqrt(surface / count) : 0;
+    var flags = prep.parts.map(function (p, pi) { return near(p, spots[pi], reach); });
     return { thinnest: isFinite(thinnest) ? thinnest : null, share: sampled ? thinArea / sampled : 0, flags: flags };
+  }
+
+  // Flags the points within `reach` of any spot, through a grid of cells `reach` wide.
+  function near(p, spots, reach) {
+    var flags = new Uint8Array(p.nv);
+    if (!spots.length || !(reach > 0)) return flags;
+    var grid = new Map(), key = function (x, y, z) { return (x * 4096 + y) * 4096 + z; };
+    var cell = function (v) { return Math.floor(v / reach) + 2048; };
+    for (var i = 0; i < spots.length; i += 3) {
+      var k = key(cell(spots[i]), cell(spots[i + 1]), cell(spots[i + 2])), list = grid.get(k);
+      if (!list) grid.set(k, list = []);
+      list.push(i);
+    }
+    var P = p.pos, r2 = reach * reach;
+    for (var v = 0; v < p.nv; v++) {
+      var x = P[3 * v], y = P[3 * v + 1], z = P[3 * v + 2], cx = cell(x), cy = cell(y), cz = cell(z);
+      search: for (var a = -1; a <= 1; a++) for (var b = -1; b <= 1; b++) for (var c = -1; c <= 1; c++) {
+        var l = grid.get(key(cx + a, cy + b, cz + c));
+        if (!l) continue;
+        for (var j = 0; j < l.length; j++) {
+          var s0 = l[j], dx = spots[s0] - x, dy = spots[s0 + 1] - y, dz = spots[s0 + 2] - z;
+          if (dx * dx + dy * dy + dz * dz <= r2) { flags[v] = 1; break search; }
+        }
+      }
+    }
+    return flags;
   }
 
   // Area of downward faces lying on the bed: what the print stands on.
@@ -250,9 +290,9 @@
     prep.parts.forEach(function (p) {
       var P = p.pos, tv = p.tv;
       for (var t = 0; t < tv.length / 3; t++) {
-        if (P[3 * tv[3 * t] + 1] > TOUCH || P[3 * tv[3 * t + 1] + 1] > TOUCH || P[3 * tv[3 * t + 2] + 1] > TOUCH) continue;
+        if (P[3 * tv[3 * t] + 1] > FLAT || P[3 * tv[3 * t + 1] + 1] > FLAT || P[3 * tv[3 * t + 2] + 1] > FLAT) continue;
         var n = normalOf(p, t);
-        if (n && n[1] < -0.95) area += n[3];
+        if (n && n[1] < -0.98) area += n[3];
       }
     });
     return area;
@@ -447,7 +487,10 @@
       var l = Math.sqrt(nor[3 * i] * nor[3 * i] + nor[3 * i + 1] * nor[3 * i + 1] + nor[3 * i + 2] * nor[3 * i + 2]) || 1;
       nor[3 * i] /= l; nor[3 * i + 1] /= l; nor[3 * i + 2] /= l;
     }
+    // glTF vertex colors are linear; SculptGL's are the sRGB values on screen. Unconverted, the
+    // red stripe came out pale pink in Mesh2Motion.
     var col = new Float32Array(m.colors), idx = new Uint32Array(m.tv);
+    for (i = 0; i < col.length; i++) col[i] = col[i] <= 0.04045 ? col[i] / 12.92 : Math.pow((col[i] + 0.055) / 1.055, 2.4);
     var views = [pos, nor, col, idx], offsets = [], bin = 0;
     views.forEach(function (v) { offsets.push(bin); bin += v.byteLength; });
     var json = {
@@ -611,7 +654,8 @@
   function check() {
     clearOverlay();
     var now = partsNow();
-    results.textContent = 'Checking...';
+    // The old list stays until the new one is ready, so the buttons do not jump under the pointer.
+    if (!results.children.length) results.textContent = 'Checking...';
     setTimeout(function () {
       var res;
       try { res = analyze(now.parts, height, now.names); }
@@ -686,14 +730,18 @@
     saveFirst().then(function () {
       X.notify('Saving ' + name + ' to your Assets...', 'info', null, true, 'print');
       var prep = prepare(now.parts, height);
-      // 200,000 triangles is finer than a 0.4 mm nozzle at any size that fits the bed.
-      var blob = new Blob([toSTL(cluster(prep, 200000))], { type: 'model/stl' });
+      // The sim slices in the browser: 80,000 triangles took 13 s in Node. At 60,000 the facets
+      // on a 60 mm ball are a few microns off the curve, far under what a 0.4 mm nozzle draws.
+      var blob = new Blob([toSTL(cluster(prep, 60000))], { type: 'model/stl' });
       return X.hooks.uploadAsset(blob, name, 'model/stl', true);
     }).then(function (file) {
       if (file.shared) {
         return X.hooks.openInApp('3dprintersim', {
           version: '1.0', settings: {},
-          models: [{ name: file.name, url: file.url, position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, scale: { x: 1, y: 1, z: 1 } }]
+          // The file is Z up, as slicers read it. The sim's view is Y up and stands a Z-up
+          // file with this turn, the same one its own resting check picks; rotation 0 laid the
+          // sculpt on its side.
+          models: [{ name: file.name, url: file.url, position: { x: 0, y: 0, z: 0 }, rotation: { x: -90, y: 0, z: 0 }, scale: { x: 1, y: 1, z: 1 } }]
         }, 'Print my sculpt');
       }
       X.notify('Saved to your Assets as ' + file.name + '. In 3D Printer Sim, click Add STL from My Files and pick it.', 'info',
@@ -783,15 +831,30 @@
     heightInput.max = '1000';
     heightInput.step = '1';
     heightInput.value = String(height);
-    heightInput.addEventListener('change', function () {
+    // Read on every keystroke: Check clicked straight after typing used to run at the old height,
+    // because change waits for Enter or a click elsewhere. Shown results follow the new height.
+    var again = null;
+    var readHeight = function () {
       var v = Math.round(Number(heightInput.value));
-      if (!(v >= 5 && v <= 1000)) v = height;
-      heightInput.value = String(v);
-      if (v !== height) {
-        height = v;
-        if (X.hooks && X.hooks.markDirty) X.hooks.markDirty();
+      if (!(v >= 5 && v <= 1000) || v === height) return;
+      height = v;
+      if (X.hooks && X.hooks.markDirty) X.hooks.markDirty();
+      if (results.children.length) {
+        clearTimeout(again);
+        again = setTimeout(check, 500);
       }
-      results.textContent = '';
+    };
+    heightInput.addEventListener('input', readHeight);
+    heightInput.addEventListener('change', function () {
+      readHeight();
+      heightInput.value = String(height);
+    });
+    heightInput.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      readHeight();
+      clearTimeout(again);
+      check();
     });
     label.appendChild(heightInput);
     s.appendChild(label);
@@ -819,14 +882,19 @@
     X.ui.setPressed(openBtn, !panel.hidden);
     if (!panel.hidden) {
       results.textContent = '';
+      X.hideNote('hint');
       placePanel();
     }
   }
 
+  // Never above the tool bar's top: growing upward it covered the Scene and History menus. A
+  // long list scrolls inside the panel instead.
   function placePanel() {
     var bar = X.ui.bar(), r = bar.getBoundingClientRect(), b = openBtn.getBoundingClientRect();
+    var top = Math.max(r.top, Math.min(b.top, window.innerHeight - panel.offsetHeight - 8));
     panel.style.left = (r.right + 8) + 'px';
-    panel.style.top = Math.max(8, Math.min(b.top, window.innerHeight - panel.offsetHeight - 8)) + 'px';
+    panel.style.top = top + 'px';
+    panel.style.maxHeight = (window.innerHeight - top - 8) + 'px';
   }
 
   X.addTail('print', {
