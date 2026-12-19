@@ -123,9 +123,11 @@
       for (var k = m._sel; k < L.length - 1; k++) L[k + 1].higherSynthesis(L[k]);
     }
     // Each level's points are the first points of the level above (addLevel), so the finest level
-    // and the coarsest level's faces rebuild them all exactly. Not for levels made by Reverse
-    // (mapped points) or with texture corners, which the rebuild would not carry.
-    var plain = L.every(function (l) { return !l.hasUV() && !(l.getEvenMapping && l.getEvenMapping()); });
+    // and the coarsest level's faces (and texture corners, which subdivision carries up) rebuild
+    // them all exactly. Not for levels made by Reverse (mapped points), or when only some levels
+    // have texture corners (a texture made on a finer level, texpaint.js).
+    var uv = L[0].hasUV();
+    var plain = L.every(function (l) { return l.hasUV() === uv && !(l.getEvenMapping && l.getEvenMapping()); });
     if (plain) m._sgxSavedLevels = { n: L.length, sel: m._sel, base: L[0] };
     return top;
   }
@@ -213,8 +215,13 @@
     try { raw = X.rawSaveBytes(); } catch (err) { return false; }
     if (raw * 0.3 * 4 / 3 <= X.SAVE_LIMIT) return false;
     X.saveFailed('Project data too large');
+    refusal = 'Too big to save (max 100 MB)';
     return true;
   }
+  // Why the last save was not built, once, for the adapter: the platform otherwise waits on
+  // "Saving..." for an answer that never comes.
+  var refusal = null;
+  X.takeRefusal = function () { var r = refusal; refusal = null; return r; };
 
   // Same steps as the bundle's own loadProjectData, from an ArrayBuffer instead of base64.
   X.loadSGL = function (buffer) {
@@ -453,6 +460,10 @@
     base.setColors(m.getColors().slice(0, 3 * v1));
     base.setMaterials(m.getMaterials().slice(0, 3 * v1));
     base.setFaces(f1);
+    if (e.uv && e.uvf) {
+      if (!m.hasUV()) return;
+      base.initTexCoordsDataFromOBJData(new Float32Array(base64ToBytes(e.uv).buffer), new Uint32Array(base64ToBytes(e.uvf).buffer));
+    } else if (m.hasUV()) return;
     keepOrder(true, function () { base.init(); });
     var mm = new Multi(base);
     for (var k = 1; k < e.n; k++) mm.addLevel();
@@ -460,6 +471,12 @@
     // the same points and faces as the save, or the shape stays as it loaded
     if (top.getNbVertices() !== m.getNbVertices() || top.getNbFaces() !== nf) return;
     for (var i = 0; i < 4 * nf; i++) if (F[i] !== G[i]) return;
+    if (m.hasUV()) {
+      var nt = m.getNbTexCoords(), U = m.getTexCoords(), W = top.getTexCoords(), FU = m.getFacesTexCoord(), GU = top.getFacesTexCoord();
+      if (!top.hasUV() || top.getNbTexCoords() !== nt) return;
+      for (i = 0; i < 4 * nf; i++) if (FU[i] !== GU[i]) return;
+      for (i = 0; i < 2 * nt; i++) if (Math.abs(U[i] - W[i]) > 1e-5) return;
+    }
     var n3 = 3 * m.getNbVertices();
     top.getVertices().set(m.getVertices().subarray(0, n3));
     top.getColors().set(m.getColors().subarray(0, n3));
@@ -477,7 +494,13 @@
       var app = X.app(), out = [];
       (app ? app.getMeshes() : []).forEach(function (m, i) {
         var s = m._sgxSavedLevels;
-        if (s) out.push({ i: i, n: s.n, sel: s.sel, v: s.base.getNbVertices(), f: u32ToBase64(s.base.getFaces().subarray(0, 4 * s.base.getNbFaces())) });
+        if (!s) return;
+        var b = s.base, nf = b.getNbFaces(), e = { i: i, n: s.n, sel: s.sel, v: b.getNbVertices(), f: u32ToBase64(b.getFaces().subarray(0, 4 * nf)) };
+        if (b.hasUV()) {
+          e.uv = u32ToBase64(b.getTexCoords().subarray(0, 2 * b.getNbTexCoords()));
+          e.uvf = u32ToBase64(b.getFacesTexCoord().subarray(0, 4 * nf));
+        }
+        out.push(e);
       });
       return out.length ? out : null;
     },
