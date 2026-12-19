@@ -116,6 +116,9 @@
     var L = m && m._meshes;
     m && (m._sgxSavedLevels = null);
     if (!L || L.length < 2) return m;
+    // A paint texture (texpaint.js) is laid out on the level on screen only, and its image goes
+    // with that layout: that level is saved, as before, and the levels are not kept.
+    if (m._sgxPaint) return m;
     var top = L[L.length - 1];
     if (m._sel !== L.length - 1) {
       if (X.layers && X.layers.has && X.layers.has(m)) return m;
@@ -474,8 +477,13 @@
     if (m.hasUV()) {
       var nt = m.getNbTexCoords(), U = m.getTexCoords(), W = top.getTexCoords(), FU = m.getFacesTexCoord(), GU = top.getFacesTexCoord();
       if (!top.hasUV() || top.getNbTexCoords() !== nt) return;
-      for (i = 0; i < 4 * nf; i++) if (FU[i] !== GU[i]) return;
-      for (i = 0; i < 2 * nt; i++) if (Math.abs(U[i] - W[i]) > 1e-5) return;
+      // A load numbers the texture corners its own way (initTexCoordsDataFromOBJData), so each
+      // face corner is compared by where it lands on the texture, not by number.
+      for (i = 0; i < 4 * nf; i++) {
+        var a = FU[i], b = GU[i];
+        if (a >= nt || b >= nt) { if ((a >= nt) !== (b >= nt)) return; continue; }
+        if (Math.abs(U[2 * a] - W[2 * b]) > 1e-5 || Math.abs(U[2 * a + 1] - W[2 * b + 1]) > 1e-5) return;
+      }
     }
     var n3 = 3 * m.getNbVertices();
     top.getVertices().set(m.getVertices().subarray(0, n3));
