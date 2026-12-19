@@ -396,7 +396,7 @@
   var refused = false;
   function toSolid(w, mesh, i) {
     try { return G.toManifoldMesh(w, G.toWorld(source(mesh))); }
-    catch (err) { refused = true; openNote(label(mesh, i)); throw err; }
+    catch (err) { refused = true; openNote(label(mesh, i)); err.sgxOpen = true; throw err; }
   }
 
   function boolean(op) {
@@ -507,7 +507,7 @@
 
   // ---- the Shapes panel ----
 
-  var panel, openBtn;
+  var panel, openBtn, panelReady = [];
 
   function textButton(text, title, run) {
     var b = X.ui.h('button', 'sgx-text');
@@ -560,6 +560,8 @@
 
     panel.addEventListener('keydown', function (e) { e.stopPropagation(); });
     document.body.appendChild(panel);
+    panelReady.forEach(function (f) { f(); });
+    panelReady = null;
     document.addEventListener('pointerdown', function (e) {
       if (!panel.hidden && !panel.contains(e.target) && !openBtn.contains(e.target)) toggle(false);
     }, true);
@@ -585,6 +587,9 @@
   X.shapes = {
     add: addShape, blend: blend, boolean: boolean, mirrorCopy: mirrorCopy, makeSymmetric: makeSymmetric,
     // for print.js
-    manifold: manifold, source: source, makeMesh: makeMesh, label: label
+    manifold: manifold, source: source, makeMesh: makeMesh, label: label,
+    // for cut.js
+    bound: bound, toSolid: toSolid, section: section, textButton: textButton, toggle: function (on) { toggle(on); },
+    whenPanel: function (f) { if (panelReady) panelReady.push(f); else f(); }
   };
 })();
