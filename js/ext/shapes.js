@@ -154,12 +154,17 @@
       if (w.materials) props.set(w.materials.subarray(3 * i, 3 * i + 3), 9 * i + 6);
       else { props[9 * i + 6] = 0.18; props[9 * i + 7] = 0.08; props[9 * i + 8] = 1; }
     }
-    var f = w.faces, tris = [];
-    for (var j = 0; j < f.length; j += 4) {
-      tris.push(f[j], f[j + 1], f[j + 2]);
-      if (f[j + 3] !== TRI) tris.push(f[j], f[j + 2], f[j + 3]);
+    // A quad goes in as two triangles that share the quad's index as their faceID, so the
+    // halves a cut leaves alone can be joined back into it (fromManifoldMesh).
+    var f = w.faces, nf = f.length / 4, nt = 0, j;
+    for (j = 0; j < f.length; j += 4) nt += f[j + 3] === TRI ? 1 : 2;
+    var tris = new Uint32Array(3 * nt), ids = new Uint32Array(nt), t = 0;
+    for (j = 0; j < nf; j++) {
+      var o = 4 * j;
+      tris[3 * t] = f[o]; tris[3 * t + 1] = f[o + 1]; tris[3 * t + 2] = f[o + 2]; ids[t++] = j;
+      if (f[o + 3] !== TRI) { tris[3 * t] = f[o]; tris[3 * t + 1] = f[o + 2]; tris[3 * t + 2] = f[o + 3]; ids[t++] = j; }
     }
-    var mesh = new wasm.Mesh({ numProp: 9, vertProperties: props, triVerts: new Uint32Array(tris) });
+    var mesh = new wasm.Mesh({ numProp: 9, vertProperties: props, triVerts: tris, faceID: ids });
     mesh.merge();
     return new wasm.Manifold(mesh);
   }
@@ -182,6 +187,7 @@
       }
       faces[f + 3] = TRI;
     }
+    faces = rejoin(faces, mesh.faceID, mesh.runIndex);
     var v = new Float32Array(3 * count), col = new Float32Array(3 * count), mat = new Float32Array(3 * count);
     for (var k = 0; k < total; k++) {
       var at = index[k];
@@ -194,6 +200,56 @@
       }
     }
     return { vertices: v, faces: faces, colors: np >= 9 ? col : null, materials: np >= 9 ? mat : null };
+  }
+
+  // Two triangles of one run with the same faceID that share an edge were one quad going in
+  // (toManifoldMesh). Joined back, a cut no longer doubles the face count of the whole shape,
+  // which made every stroke and every later cut slower (Mac pass 13a: 1.57M quads came back as
+  // 2.8M triangles). The quad keeps the diagonal it was split on. A faceID with three or more
+  // triangles was cut through and stays triangles.
+  function rejoin(faces, fid, runs) {
+    if (!fid || !runs || runs.length < 2) return faces;
+    var nt = faces.length / 4, gone = new Uint8Array(nt), quad = new Int32Array(nt).fill(-1), quads = [], joined = 0;
+    for (var r = 0; r + 1 < runs.length; r++) {
+      var t0 = runs[r] / 3, t1e = runs[r + 1] / 3, top = 0, t;
+      for (t = t0; t < t1e; t++) if (fid[t] > top) top = fid[t];
+      // typed arrays, not Maps: a 1.5M-quad shape is 3M triangles here
+      var first = new Int32Array(top + 1).fill(-1), second = new Int32Array(top + 1).fill(-1), many = new Uint8Array(top + 1);
+      for (t = t0; t < t1e; t++) {
+        var k = fid[t];
+        if (many[k]) continue;
+        if (first[k] < 0) first[k] = t;
+        else if (second[k] < 0) second[k] = t;
+        else many[k] = 1;
+      }
+      for (var key = 0; key <= top; key++) {
+        var t2 = second[key];
+        if (t2 < 0 || many[key]) continue;
+        var t1 = first[key], o1 = 4 * t1, o2 = 4 * t2;
+        pair: for (var i = 0; i < 3; i++) {
+          var x = faces[o1 + i], y = faces[o1 + (i + 1) % 3], p = faces[o1 + (i + 2) % 3];
+          for (var m = 0; m < 3; m++) {
+            if (faces[o2 + m] !== y || faces[o2 + (m + 1) % 3] !== x) continue;
+            var d = faces[o2 + (m + 2) % 3];
+            if (d === p || d === x || d === y) break pair;
+            quad[t1] = quads.length;
+            quads.push(y, p, x, d);
+            gone[t2] = 1;
+            joined++;
+            break pair;
+          }
+        }
+      }
+    }
+    if (!joined) return faces;
+    var out = new Uint32Array(4 * (nt - joined)), o = 0;
+    for (var q = 0; q < nt; q++) {
+      if (gone[q]) continue;
+      if (quad[q] >= 0) { for (var c = 0; c < 4; c++) out[o + c] = quads[quad[q] + c]; }
+      else { out[o] = faces[4 * q]; out[o + 1] = faces[4 * q + 1]; out[o + 2] = faces[4 * q + 2]; out[o + 3] = TRI; }
+      o += 4;
+    }
+    return out;
   }
 
   // half: one side of a shape, cut at x = 0 and capped. The cap goes and the rest is mirrored
@@ -243,7 +299,7 @@
 
   var G = {
     TRI: TRI, capsule: capsule, cone: cone, plane: plane, revolve: revolve, toWorld: toWorld, symmetrize: symmetrize,
-    flipFaces: flipFaces, mirrorX: mirrorX, toManifoldMesh: toManifoldMesh, fromManifoldMesh: fromManifoldMesh
+    flipFaces: flipFaces, mirrorX: mirrorX, rejoin: rejoin, toManifoldMesh: toManifoldMesh, fromManifoldMesh: fromManifoldMesh
   };
   if (typeof module !== 'undefined' && module.exports) { module.exports = G; return; }
 

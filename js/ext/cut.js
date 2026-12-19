@@ -94,16 +94,40 @@
     return { points: pts, height: d1 - d0, scaleTop: persp ? d1 / d0 : 1, matrix: matrix };
   }
 
-  // The plane holding a line drawn on the screen and the view direction: what a knife drawn
-  // across the screen cuts. normal . p = offset.
-  function linePlane(cam, a, b) {
-    var p1 = cam.unproject(a[0], a[1], 0), p2 = cam.unproject(b[0], b[1], 0), p3 = cam.unproject(a[0], a[1], 0.5);
-    var u = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]], w = [p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2]];
-    var n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
-    var l = Math.hypot(n[0], n[1], n[2]);
-    if (!(l > 0)) return null;
-    n = [n[0] / l, n[1] / l, n[2] / l];
-    return { normal: n, offset: n[0] * p1[0] + n[1] * p1[1] + n[2] * p1[2] };
+  // The point under screen (x, y) at eye depth d, in the world.
+  function atDepth(cam, x, y, d, persp) {
+    var v = cam.view, e = toEye(v, cam.unproject(x, y, 0)), k = persp ? d / -e[2] : 1;
+    var q = [e[0] * k - v[12], e[1] * k - v[13], -d - v[14]];
+    return [v[0] * q[0] + v[1] * q[1] + v[2] * q[2], v[4] * q[0] + v[5] * q[1] + v[6] * q[2], v[8] * q[0] + v[9] * q[1] + v[10] * q[2]];
+  }
+
+  var SNAP = Math.tan(4 * Math.PI / 180);
+
+  // The plane a line drawn on the screen cuts: through the line where it crosses the shapes
+  // (eye depth d) and along the view direction, not through the eye. Through the eye, a level
+  // line in perspective cut a plane tipped toward the camera (Mac pass 13a: a 7 degree slope
+  // on what was meant to be a flat bottom). A line within 4 degrees of level is level, and when
+  // the screen's level is the world's (no roll) it cuts flat in the world; one within 4 degrees
+  // of upright is upright. normal . p = offset.
+  function linePlane(cam, a, b, d, persp) {
+    var v = cam.view, dx = b[0] - a[0], dy = b[1] - a[1];
+    if (!(Math.hypot(dx, dy) > 0)) return null;
+    var level = Math.abs(dy) <= SNAP * Math.abs(dx), upright = Math.abs(dx) <= SNAP * Math.abs(dy);
+    // snapped about the middle of the line, so it stays where it was drawn
+    if (level) { var my = (a[1] + b[1]) / 2; a = [a[0], my]; b = [b[0], my]; }
+    else if (upright) { var mx = (a[0] + b[0]) / 2; a = [mx, a[1]]; b = [mx, b[1]]; }
+    var mid = atDepth(cam, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, d, persp), n;
+    // the screen's x axis in the world is the view's first row; level when it has no height
+    if (level && Math.abs(v[4]) < 1e-3) n = [0, 1, 0];
+    else {
+      var p1 = atDepth(cam, a[0], a[1], d, persp), p2 = atDepth(cam, b[0], b[1], d, persp);
+      var u = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]], f = [-v[2], -v[6], -v[10]];
+      n = [u[1] * f[2] - u[2] * f[1], u[2] * f[0] - u[0] * f[2], u[0] * f[1] - u[1] * f[0]];
+      var l = Math.hypot(n[0], n[1], n[2]);
+      if (!(l > 0)) return null;
+      n = [n[0] / l, n[1] / l, n[2] / l];
+    }
+    return { normal: n, offset: n[0] * mid[0] + n[1] * mid[1] + n[2] * mid[2] };
   }
 
   function solidOf(w, made, ps) {
@@ -195,7 +219,7 @@
   }
 
   var C = { simplify: simplify, toEye: toEye, isPerspective: isPerspective, depthRange: depthRange, prism: prism,
-    linePlane: linePlane, solidOf: solidOf, fillCap: fillCap, cutOne: cutOne, SENTINEL: SENTINEL };
+    linePlane: linePlane, atDepth: atDepth, solidOf: solidOf, fillCap: fillCap, cutOne: cutOne, SENTINEL: SENTINEL };
   if (typeof module !== 'undefined' && module.exports) { module.exports = C; return; }
 
   // ---- in the app ----
@@ -237,7 +261,8 @@
     var cam = camera(app), persp = isPerspective(cam), b = S.bound(list);
     var line = MODES[op].line, plane = null, ps = null;
     if (line) {
-      plane = linePlane(cam, [poly[0], poly[1]], [poly[2], poly[3]]);
+      var mid = [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2];
+      plane = linePlane(cam, [poly[0], poly[1]], [poly[2], poly[3]], -toEye(cam.view, mid)[2], persp);
       if (!plane) return;
     } else {
       poly = simplify(poly, 2 * (app._pixelRatio || 1), 64);
@@ -245,7 +270,14 @@
       ps = prism(cam, poly, depthRange(cam.view, b, persp), persp);
     }
     var sym = !line && app.getSculptManager().getSymmetry();
-    X.notify('Cutting...', 'info', null, true, 'cut');
+    // Manifold has to index the whole shape before it can cut it, about 6 s for 1.5M faces on a
+    // fast laptop (Mac pass 13a), and nothing on this side makes that shorter. Over the size
+    // meter's red line the student is told before the wait, not left wondering.
+    var faces = 0;
+    list.forEach(function (m) { faces += m.getNbFaces(); });
+    var red = X.budget ? X.budget.red : 600000;
+    X.notify(faces > red ? 'Cutting a heavy shape (' + (faces / 1e6).toFixed(1) + 'M faces). This takes several seconds. Make it lighter first for faster cuts.'
+      : 'Cutting...', 'info', null, true, 'cut');
     S.manifold().then(function (w) {
       setTimeout(function () { apply(w, app, op, list, ps, plane, sym); }, 30);
     }, function (err) {
@@ -255,7 +287,7 @@
   }
 
   function apply(w, app, op, list, ps, plane, sym) {
-    var S = X.shapes, made = [], sources = [], results = [], empty = false;
+    var S = X.shapes, made = [], sources = [], results = [], drawn = [], empty = false;
     try {
       var cutter = null;
       if (ps) {
@@ -269,17 +301,19 @@
       }
       for (var i = 0; i < list.length; i++) {
         var solid;
-        try { solid = S.toSolid(w, list[i], i); } catch (err) { if (err.sgxOpen) return; throw err; }
+        try { solid = S.toSolid(w, list[i], i); } catch (err) { if (err.sgxOpen) { X.hideNote('cut'); return; } throw err; }
         made.push(solid);
         var r = cutOne(solid, op, cutter, plane);
         Array.prototype.push.apply(made, r.made);
         if (r.empty) empty = true;
         if (!r.pieces) continue;
         sources.push(list[i]);
-        r.pieces.forEach(function (piece) {
+        r.pieces.forEach(function (piece, k) {
           var m = S.makeMesh(fillCap(X.geo.fromManifoldMesh(piece.getMesh())), list[i]);
           if (list[i].sgxName) m.sgxName = list[i].sgxName;
           results.push(m);
+          // Split's first piece is the part drawn around: that is the one to move away
+          if (op === 'split' && k === 0) drawn.push(m);
         });
       }
       if (!results.length) {
@@ -293,11 +327,10 @@
       sources.forEach(function (m) { meshes.splice(app.getIndexMesh(m), 1); });
       app.getStateManager().pushStateAddRemove(results, sources);
       results.forEach(function (m) { meshes.push(m); });
-      app.setMesh(results[results.length - 1]);
-      if (op === 'split' || op === 'slice') {
-        app._selectMeshes.length = 0;
-        app._selectMeshes.push(results[results.length - 1]);
-      }
+      var pick = drawn.length ? drawn : [results[results.length - 1]];
+      app.setMesh(pick[pick.length - 1]);
+      app._selectMeshes.length = 0;
+      pick.forEach(function (m) { app._selectMeshes.push(m); });
       app.render();
       X.notify(op === 'split' || op === 'slice' ? 'Cut in two. Use Transform to move a piece away.' : 'Cut.',
         'info', null, false, 'cut');
