@@ -320,7 +320,13 @@
     var tool = X.ui && X.ui.manager() && X.ui.manager().getTool(X.ui.T.PAINT);
     if (!tool || tool._sgxTexture) return;
     tool._sgxTexture = true;
-    var push = tool.pushState, paint = tool.paint, all = tool.paintAll, pick = tool.pickColor;
+    var push = tool.pushState, paint = tool.paint, all = tool.paintAll, pick = tool.pickColor, end = tool.end;
+    // Painting the image moves no points, so the octree needs no rebalancing: on a 6M face shape
+    // that is most of a second at the end of every stroke.
+    tool.end = function () {
+      if (!painting(this.getMesh())) return end.apply(this, arguments);
+      this._pickColor = false;
+    };
     tool.pushState = function (force) {
       var m = this.getMesh();
       if (!painting(m)) return push.apply(this, arguments);
@@ -365,6 +371,7 @@
   function show(m) {
     var p = m._sgxPaint;
     if (m.getShaderType() !== UV) p.prev = m.getShaderType();
+    m._sgxMatcap = p.prev === null || p.prev === MATCAP;
     m.setShaderType(UV);
     var back = p.prev === null ? MATCAP : p.prev;
     sm().pushStateCustom(function () { m.setShaderType(back); }, function () { if (m.hasUV()) m.setShaderType(UV); });
@@ -481,7 +488,17 @@
       if (passing) return;
       var b = e.target && e.target.closest && e.target.closest('button');
       if (!b || b.closest('.sgx-panel, .sgx-bar, .sgx-notes, .sgx-layers')) return;
-      if (!/^(Remesh|Merge)$/.test((b.textContent || '').trim()) || !app()) return;
+      var word = (b.textContent || '').trim();
+      // the bundle's Paint all button holds the tool's paintAll from before hookPaint wrapped it
+      if (word === 'Paint all' && app()) {
+        var tool = X.ui.manager() && X.ui.manager().getTool(X.ui.T.PAINT);
+        if (!tool || !painting(tool.getMesh())) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        tool.paintAll();
+        return;
+      }
+      if (!/^(Remesh|Merge)$/.test(word) || !app()) return;
       if (guard(selected(), function () { b.click(); })) return;
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -548,6 +565,7 @@
   function loadOne(m, e) {
     var g = grey(m);
     m._sgxTex = g;
+    m._sgxMatcap = typeof e.prev !== 'number' || e.prev === MATCAP;
     var img = new Image();
     img.onload = function () {
       var S = img.width;
