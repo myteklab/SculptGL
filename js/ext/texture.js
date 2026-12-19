@@ -94,6 +94,11 @@
       var x = N[3 * f], y = N[3 * f + 1], z = N[3 * f + 2], ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
       label[f] = ax >= ay && ax >= az ? (x < 0 ? 1 : 0) : ay >= az ? (y < 0 ? 3 : 2) : (z < 0 ? 5 : 4);
     }
+    // m.tie pairs a quad's two halves (texpaint.js): a quad has one set of texture corners, so both
+    // halves go in the same chart.
+    var tie = m.tie;
+    function tied() { if (tie) for (var t = 0; t < nf; t++) if (tie[t] > t) label[tie[t]] = label[t]; }
+    tied();
     // A bumpy sculpt leaves crumbs of a few faces between bigger charts, each costing its padding.
     // A crumb's faces join a neighbor's direction when they still face that way enough to project
     // flat without folding.
@@ -111,6 +116,7 @@
         }
         if (best >= 0) { label[f] = best; moved++; }
       }
+      tied();
       comp = components(label, adj, nf);
       if (!moved) break;
     }
@@ -290,7 +296,7 @@
     }
   }
 
-  var T = { unwrap: unwrap, bake: bake, pack: pack, adjacency: adjacency, faceNormals: faceNormals };
+  var T = { unwrap: unwrap, bake: bake, pack: pack, adjacency: adjacency, faceNormals: faceNormals, dilate: dilate };
   if (typeof window === 'undefined') { module.exports = T; return; }
 
   // ---- in the app: the Texture section of the Print panel ----

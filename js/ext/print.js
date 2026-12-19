@@ -587,7 +587,9 @@
     var meshes = a.getMeshes().slice();
     var parts = meshes.map(function (m) {
       var w = G.toWorld(X.shapes.source(m));
-      return { vertices: w.vertices, tv: triangulate(w.faces), colors: w.colors };
+      // a shape painted on a texture (texpaint.js) has that paint on its points only here
+      var tc = X.texpaint && X.texpaint.colors(m);
+      return { vertices: w.vertices, tv: triangulate(w.faces), colors: tc ? tc.slice(0, w.vertices.length) : w.colors };
     });
     return { parts: parts, meshes: meshes, names: meshes.map(function (m, i) { return X.shapes.label(m, i); }) };
   }
