@@ -631,6 +631,8 @@
     X.ui.setPressed(openBtn, !panel.hidden);
     if (!panel.hidden) {
       X.hideNote('hint');
+      // the Layers panel opens in the same place
+      if (X.layers) X.layers.toggle(false);
       placePanel();
     }
   }

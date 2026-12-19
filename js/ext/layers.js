@@ -151,9 +151,37 @@
   }
 
   // Only the vertices a layer moves are stored; B is not stored, it is V - sum w D on load.
+  // Sixteen positions spread over the shape, centered, for telling shapes of the same size apart
+  // when the exact hash does not match (positions came back a few bits off on a reload, Mac pass 15a).
+  function sample(V, n) {
+    var out = [], c = [0, 0, 0], k;
+    for (k = 0; k < 16; k++) {
+      var o = 3 * Math.floor(k * (n - 1) / 15);
+      out.push(V[o], V[o + 1], V[o + 2]);
+      c[0] += V[o] / 16; c[1] += V[o + 1] / 16; c[2] += V[o + 2] / 16;
+    }
+    for (k = 0; k < 48; k++) out[k] = Math.round((out[k] - c[k % 3]) * 1e5) / 1e5;
+    return out;
+  }
+
+  function pickMesh(saved, meshes) {
+    var n = +String(saved.h).split(':')[1];
+    var same = meshes.filter(function (m) { return m.getNbVertices() === n; });
+    var exact = same.filter(function (m) { return hash(m.getVertices(), n) === saved.h; })[0];
+    if (exact || same.length < 2) return exact || same[0] || null;
+    if (!Array.isArray(saved.s)) return null;
+    var best = null, bestD = Infinity;
+    same.forEach(function (m) {
+      var q = sample(m.getVertices(), n), d = 0;
+      for (var k = 0; k < 48; k++) d += (q[k] - saved.s[k]) * (q[k] - saved.s[k]);
+      if (d < bestD) { bestD = d; best = m; }
+    });
+    return best;
+  }
+
   function saveStack(st, V) {
     return {
-      h: hash(V, st.N), sel: st.sel,
+      h: hash(V, st.N), s: sample(V, st.N), sel: st.sel,
       layers: st.layers.map(function (L) {
         var ids = [];
         for (var p = 0; p < L.ids.length; p++) {
@@ -193,7 +221,7 @@
   var M = {
     weight: weight, newLayer: newLayer, makeStack: makeStack, absorb: absorb, compose: compose, residual: residual,
     addLayer: addLayer, deleteLayer: deleteLayer, mergeDown: mergeDown, mergeAll: mergeAll,
-    hash: hash, saveStack: saveStack, loadStack: loadStack, MAX: MAX
+    hash: hash, saveStack: saveStack, loadStack: loadStack, pickMesh: pickMesh, MAX: MAX
   };
   if (typeof module !== 'undefined' && module.exports && typeof window === 'undefined') { module.exports = M; return; }
 
@@ -234,7 +262,9 @@
 
   // ---- strokes and their undo ----
 
-  var pending = [];
+  // The stroke in progress stays queued until release: settling it on a tick mid-stroke stored the
+  // vertices touched so far and dropped the rest (Mac pass 15a).
+  var pending = [], active = null;
 
   function absorbState(s) {
     var t = s._sgx, st = stackOf(t.mesh);
@@ -246,8 +276,8 @@
 
   function settle() {
     var list = pending;
-    pending = [];
-    list.forEach(absorbState);
+    pending = active && list.indexOf(active) >= 0 ? [active] : [];
+    list.forEach(function (s) { if (s !== active) absorbState(s); });
   }
 
   function tag(s, t) {
@@ -262,6 +292,7 @@
     return s;
   }
 
+  var stroking = false;
   function install() {
     var a = app(), sm = a && a.getStateManager(), sc = a && a.getSculptManager();
     if (!a || !sm || !sc || sm._sgxLayers) return;
@@ -276,12 +307,14 @@
         if (s && s._idVertState) {
           tag(s, { mesh: mesh, layer: st.sel >= 0 ? st.layers[st.sel] : null });
           pending.push(s);
+          if (stroking) active = s;
         }
       }
       return r;
     };
-    var start = sc.start, end = sc.end;
+    var start = sc.start, end = sc.end, refused = false;
     sc.start = function () {
+      active = null;
       settle();
       var mesh = a.getMesh(), st = stackOf(mesh);
       var L = st && st.sel >= 0 ? st.layers[st.sel] : null;
@@ -291,13 +324,24 @@
       if (L && !weight(L) && tool !== 8 && tool !== 10 && tool !== 12 &&
           p.intersectionMouseMeshes() && p.getMesh() === mesh) {
         X.notify('This layer is turned off. Turn it up to sculpt on it.', 'info', null, false, 'layers');
+        refused = true;
         return false;
       }
-      return start.apply(this, arguments);
+      stroking = true;
+      try { return start.apply(this, arguments); } finally { stroking = false; }
     };
     sc.end = function () {
       var r = end.apply(this, arguments);
+      active = null;
       settle();
+      return r;
+    };
+    // a refused stroke would otherwise turn the view, as a press beside the shape does
+    var down = a.onDeviceDown;
+    a.onDeviceDown = function () {
+      refused = false;
+      var r = down.apply(this, arguments);
+      if (refused) { this._action = 0; refused = false; }
       return r;
     };
   }
@@ -494,8 +538,26 @@
     r.appendChild(pick);
     if (!L) return r;
     pick.addEventListener('dblclick', function () {
-      var name = window.prompt('Layer name', L.name);
-      if (name && name.trim()) { L.name = name.trim().slice(0, 40); sync(true); }
+      var input = X.ui.h('input', 'sgx-layer-edit');
+      input.type = 'text';
+      input.maxLength = 40;
+      input.value = L.name;
+      var done = false;
+      function finish(keep) {
+        if (done) return;
+        done = true;
+        var name = input.value.trim();
+        if (keep && name) L.name = name;
+        sync(true);
+      }
+      input.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') finish(true);
+        else if (e.key === 'Escape') finish(false);
+      });
+      input.addEventListener('blur', function () { finish(true); });
+      r.replaceChild(input, pick);
+      input.focus();
+      input.select();
     });
     var eye = X.ui.h('button', 'sgx-small sgx-eye', svgEye(L.on));
     eye.type = 'button';
@@ -517,7 +579,11 @@
     var w0 = null, frame = 0;
     range.addEventListener('input', function () {
       if (w0 === null) w0 = L.w;
-      var w = range.value / 100;
+      // a click on the track lands a few off; the round strengths are what students aim for
+      var v = +range.value;
+      [0, 50, 100, 150].forEach(function (t) { if (Math.abs(v - t) <= 4) v = t; });
+      range.value = v;
+      var w = v / 100;
       val.textContent = range.value + '%';
       if (frame) return;
       // one update per frame while dragging
@@ -597,7 +663,11 @@
   function toggle(on) {
     panel.hidden = on === undefined ? !panel.hidden : !on;
     X.ui.setPressed(openBtn, !panel.hidden);
-    if (!panel.hidden) { place(); sync(true); }
+    if (!panel.hidden) {
+      if (X.shapes && X.shapes.toggle) X.shapes.toggle(false);
+      place();
+      sync(true);
+    }
   }
 
   function place() {
@@ -629,9 +699,7 @@
       var meshes = a().getMeshes().slice(), lost = 0;
       v.meshes.forEach(function (s) {
         var n = +String(s.h).split(':')[1];
-        var m = meshes.filter(function (x) {
-          return !x._sgxLayers && x.getNbVertices() === n && hash(x.getVertices(), n) === s.h;
-        })[0];
+        var m = pickMesh(s, meshes.filter(function (x) { return !x._sgxLayers; }));
         if (!m) { lost++; return; }
         try { m._sgxLayers = loadStack(s, m.getVertices(), n); }
         catch (err) { console.error('[sculptgl ext] layers', err); lost++; }

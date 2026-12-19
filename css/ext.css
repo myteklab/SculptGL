@@ -359,3 +359,5 @@ canvas.sgx-lasso {
 .sgx-layer-w { margin-left: 4px; }
 .sgx-layer::after { content: ''; order: 9; flex-basis: 100%; }
 .sgx-panel .sgx-text:disabled { opacity: 0.45; cursor: default; }
+.sgx-layer-edit { flex: 1 1 0; min-width: 0; height: 36px; padding: 0 8px; border-radius: 8px; border: 1px solid #8fb0ff;
+  background: rgba(0, 0, 0, 0.3); color: #fff; font-size: 14px; }
