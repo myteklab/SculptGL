@@ -42,7 +42,9 @@ function noise(x, y, period) {
 
 const patterns = {
   scales(x, y) {
-    const n = 5, h = 1 / n, R = 0.62 * h;
+    // Few, big scales: a brush dab spreads the picture over a few hundred vertices, and five
+    // to a row blurred into pebbles on clay.
+    const n = 3, h = 1 / n, R = 0.62 * h;
     let out = 0;
     // Bottom row first, so each higher row lies over the one below and only its lower rim
     // shows: a U with a groove under it. Each scale rises toward that rim.
@@ -50,7 +52,8 @@ const patterns = {
       const off = (r & 1) ? h / 2 : 0, cy = r * h / 2;
       for (let c = -1; c <= n + 1; c++) {
         const dx = x - (c * h + off), dy = y - cy, d = Math.sqrt(dx * dx + dy * dy) / R;
-        if (d < 1) out = (0.3 + 0.7 * smooth(-R, R, dy)) * smooth(1, 0.86, d);
+        // A plate rising from where it tucks under the row above to a cliff at its rim.
+        if (d < 1) out = (0.05 + 0.95 * smooth(-0.35 * R, 0.85 * R, dy)) * smooth(1, 0.93, d);
       }
     }
     return out;

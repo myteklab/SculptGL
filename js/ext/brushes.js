@@ -6,7 +6,7 @@
 
   var X = window.sculptExt, ui = X.ui, T = ui.T;
   // Bump when a stamp picture is redrawn (tools/make-stamps.cjs); the files are cached by name.
-  var STAMP_V = 2;
+  var STAMP_V = 3;
   var STAMPS = ['Scales', 'Bricks', 'Weave', 'Stitches', 'Rivets', 'Wood grain', 'Stone', 'Dots', 'Hex grid', 'Bark'];
 
   // yagui widgets keep the row they sit in; the row's text is the label.
