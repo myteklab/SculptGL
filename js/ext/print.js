@@ -491,7 +491,9 @@
   }
 
   // GLB with smooth normals and the paint as vertex colors, Y up, `tall` units high, feet at 0.
-  function toGLB(m, tall) {
+  // With png (texture.js), m.uv is the texture's layout and the image is the base color; vertex
+  // colors are left out, since glTF multiplies the two.
+  function toGLB(m, tall, png) {
     // Thinning averages points, so the feet are no longer exactly at 0: measured again here.
     var nv = m.nv, P = m.pos, lo = Infinity, hi = -Infinity;
     for (var i = 0; i < nv; i++) { lo = Math.min(lo, P[3 * i + 1]); hi = Math.max(hi, P[3 * i + 1]); }
@@ -512,26 +514,35 @@
     // red stripe came out pale pink in Mesh2Motion.
     var col = new Float32Array(m.colors), idx = new Uint32Array(m.tv);
     for (i = 0; i < col.length; i++) col[i] = col[i] <= 0.04045 ? col[i] / 12.92 : Math.pow((col[i] + 0.055) / 1.055, 2.4);
-    var views = [pos, nor, col, idx], offsets = [], bin = 0;
-    views.forEach(function (v) { offsets.push(bin); bin += v.byteLength; });
+    var views = [pos, nor, png ? new Float32Array(m.uv) : col, idx], offsets = [], bin = 0;
+    if (png) views.push(png);
+    views.forEach(function (v) { offsets.push(bin); bin += (v.byteLength + 3) & ~3; });
+    var pbr = { baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 0.8 };
+    var attributes = png ? { POSITION: 0, NORMAL: 1, TEXCOORD_0: 2 } : { POSITION: 0, NORMAL: 1, COLOR_0: 2 };
     var json = {
       asset: { version: '2.0', generator: 'SculptGL' },
       scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0, name: 'sculpt' }],
-      meshes: [{ name: 'sculpt', primitives: [{ attributes: { POSITION: 0, NORMAL: 1, COLOR_0: 2 }, indices: 3, material: 0 }] }],
-      materials: [{ doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 0.8 } }],
+      meshes: [{ name: 'sculpt', primitives: [{ attributes: attributes, indices: 3, material: 0 }] }],
+      materials: [{ doubleSided: true, pbrMetallicRoughness: pbr }],
       buffers: [{ byteLength: bin }],
       bufferViews: views.map(function (v, k) {
         var bv = { buffer: 0, byteOffset: offsets[k], byteLength: v.byteLength };
-        bv.target = k === 3 ? 34963 : 34962;
+        if (k < 4) bv.target = k === 3 ? 34963 : 34962;
         return bv;
       }),
       accessors: [
         { bufferView: 0, componentType: 5126, count: nv, type: 'VEC3', min: min, max: max },
         { bufferView: 1, componentType: 5126, count: nv, type: 'VEC3' },
-        { bufferView: 2, componentType: 5126, count: nv, type: 'VEC3' },
+        { bufferView: 2, componentType: 5126, count: nv, type: png ? 'VEC2' : 'VEC3' },
         { bufferView: 3, componentType: 5125, count: idx.length, type: 'SCALAR' }
       ]
     };
+    if (png) {
+      json.images = [{ bufferView: 4, mimeType: 'image/png' }];
+      json.samplers = [{ magFilter: 9729, minFilter: 9987, wrapS: 33071, wrapT: 33071 }];
+      json.textures = [{ source: 0, sampler: 0 }];
+      pbr.baseColorTexture = { index: 0 };
+    }
     var text = new TextEncoder().encode(JSON.stringify(json));
     var jlen = (text.length + 3) & ~3, total = 12 + 8 + jlen + 8 + bin;
     var out = new Uint8Array(total), dv = new DataView(out.buffer);
@@ -782,8 +793,18 @@
 
   // Mesh2Motion keeps an uploaded model inside its own save, up to 5 MB of base64. Rigging
   // wants a light model anyway, so the sculpt is thinned to fit.
-  function sendToMotion() {
+  // A texture made for this sculpt goes along (texture.js). One made before the sculpt changed is
+  // not sent without asking (spec 342 Gate 9-5): making it again takes a few seconds.
+  function sendToMotion(plain) {
     if (!ready()) return;
+    var tex = plain === true || !X.texture ? null : X.texture.current();
+    if (tex && tex.stale) {
+      X.notify('Your sculpt changed since its texture was made. Make the texture again first?', 'info', [
+        { label: 'Make it again', fn: function () { X.texture.make().then(function (made) { if (made) sendToMotion(); }); } },
+        { label: 'Send without it', fn: function () { sendToMotion(true); } }
+      ], true, 'print');
+      return;
+    }
     toggle(false);
     var now = partsNow();
     if (!now.parts.length) return;
@@ -796,7 +817,12 @@
           return b64;
         });
       };
-      return tryAt(40000);
+      if (!tex) return tryAt(40000);
+      return base64(toGLB(tex.mesh, 1.8, tex.png)).then(function (b64) {
+        if (b64.length <= 4800000) return b64;
+        X.notify('With its texture the model is too big for Mesh2Motion, so it goes with plain colors.', 'info', null, false, 'print-big');
+        return tryAt(40000);
+      });
     }).then(function (glb) {
       return X.hooks.openInApp('mesh2motion', {
         version: 1, step: 'load-skeleton',
@@ -930,5 +956,10 @@
 
   X.on('tick', function () { if (panel && !panel.hidden) placePanel(); });
   X.ui.whenReady(buildPanel);
-  X.print = { check: check, flatten: flatten, sendToPrinter: sendToPrinter, sendToMotion: sendToMotion, clearOverlay: clearOverlay, P: P };
+  X.print = {
+    check: check, flatten: flatten, sendToPrinter: sendToPrinter, sendToMotion: sendToMotion, clearOverlay: clearOverlay, P: P,
+    partsNow: partsNow, section: function (t, h) { return section(t, h); }, textButton: textButton,
+    button: function () { return openBtn; }, ready: ready, failed: failed, stamp: function () { return stamp(); },
+    toggle: function (on) { toggle(on); }
+  };
 })();

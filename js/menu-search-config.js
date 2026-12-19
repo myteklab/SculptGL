@@ -192,7 +192,9 @@
             // Layer rows are the student's own names, and check results come and go.
             panel.querySelectorAll('button, label').forEach(function (el) {
                 if (el.closest('.sgx-layer-list, .sgx-results')) return;
-                var name = el.tagName === 'LABEL' ? text(el) || el.textContent.trim() : nameOf(el);
+                // A field's label is its words, not the options of the list inside it.
+                var words = el.tagName === 'LABEL' && el.querySelector('span');
+                var name = el.tagName === 'LABEL' ? text(el) || (words ? words.textContent.trim() : el.textContent.trim()) : nameOf(el);
                 if (!name) return;
                 var sec = el.closest('.sgx-section');
                 var head = sec && sec.querySelector('.sgx-section-title');
@@ -250,7 +252,9 @@
             { say: 'closer magnify', find: ['ui:zoom in'] },
             { say: 'scroll move view', find: ['ui:pan'] },
             { say: 'detail details polygons resolution smoother', find: ['menu:subdivide', 'menu:remesh'] },
-            { say: 'wires', find: ['menu:wireframe'] }
+            { say: 'wires', find: ['menu:wireframe'] },
+            { say: 'texture textures uv unwrap bake image skin', find: ['ui:make a texture'] },
+            { say: 'glb gltf download blockbench', find: ['ui:save as glb'] }
         ],
 
         enabled: function () { return !!window.sculptglApp; }

@@ -367,3 +367,10 @@ canvas.sgx-lasso {
 .gui-topbar > .ms-root { float: right; margin-top: 6px; }
 /* A search result holds its top bar menu open; yagui opens them on hover only. */
 .gui-topbar ul > li.sgx-menu-held > ul { opacity: 1; pointer-events: auto; top: 30px; }
+
+/* ---- Phase H1: texture (spec 342) ---- */
+.sgx-texture { display: block; width: 100%; max-width: 220px; margin: 8px auto 0; image-rendering: auto; border-radius: 4px; background: #111; }
+.sgx-panel select { font: inherit; margin-left: 8px; }
+/* The Print button's dot: the texture is older than the sculpt. */
+.sgx-dot { position: relative; }
+.sgx-dot::after { content: ''; position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: #e0b43c; }
