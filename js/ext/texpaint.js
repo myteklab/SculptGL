@@ -208,7 +208,7 @@
 
   // ---- in the app ----
 
-  var X = window.sculptExt, UV = 4, MATCAP = 5;
+  var X = window.sculptExt, UV = 4, MATCAP = 5, PBR = 0;
   function app() { return X.app(); }
 
   function painting(m) { return !!(m && m._sgxPaint && m._sgxTex && m.getShaderType() === UV && m.hasUV()); }
@@ -216,6 +216,7 @@
   function newPaint(m, S, rgba) {
     var p = { S: S, rgba: rgba, seen: new Int32Array(S * S), id: 0, gl: m.getGL(), tex: null, prev: null, off: null, version: 1, png: null, pngVersion: 0 };
     m._sgxPaint = p;
+    own(m);
     upload(p);
     m._sgxTex = p.tex;
     return p;
@@ -368,14 +369,48 @@
 
   function render() { var a = app(); if (a) a.render(); }
 
+  // The texture draws with the UV shader, and the shader the student picks in Rendering (p.prev) is
+  // the look under it: patch 12 does Matcap and PBR there. So a Matcap or PBR pick, or a matcap
+  // change, while the texture is on only changes that look; anything else (Normal) leaves it.
+  var inner = false;
+  function setShader(m, t) {
+    inner = true;
+    try { m.setShaderType(t); } finally { inner = false; }
+  }
+  function lookOf(p) { return p.prev === null ? MATCAP : p.prev; }
+  function own(m) {
+    if (m._sgxOwn) return;
+    m._sgxOwn = true;
+    var set = m.setShaderType;
+    m.setShaderType = function (t) {
+      if (inner || (t !== MATCAP && t !== PBR) || !painting(m)) return set.apply(this, arguments);
+      m._sgxPaint.prev = m._sgxLook = t;
+      refreshRendering();
+      render();
+    };
+  }
+  function showLook(rd) {
+    var m = app() && app().getMesh();
+    if (!rd || !painting(m)) return;
+    var t = m._sgxLook;
+    rd._ctrlShaders.setValue(t, true);
+    [rd._ctrlMatcapTitle, rd._ctrlMatcap, rd._ctrlImportMatcap].forEach(function (c) { if (c) c.setVisibility(t === MATCAP); });
+    [rd._ctrlExposure, rd._ctrlEnvTitle, rd._ctrlEnv].forEach(function (c) { if (c) c.setVisibility(t === PBR); });
+    if (rd._ctrlUV) rd._ctrlUV.setVisibility(false);
+  }
+  function refreshRendering() {
+    var g = X.gui(), rd = g && g._ctrlRendering;
+    if (rd && rd.updateMesh) rd.updateMesh();
+  }
+
   function show(m) {
     var p = m._sgxPaint;
     if (m.getShaderType() !== UV) p.prev = m.getShaderType();
-    m._sgxMatcap = p.prev === null || p.prev === MATCAP;
-    m.setShaderType(UV);
-    var back = p.prev === null ? MATCAP : p.prev;
-    sm().pushStateCustom(function () { m.setShaderType(back); }, function () { if (m.hasUV()) m.setShaderType(UV); });
+    m._sgxLook = lookOf(p);
+    setShader(m, UV);
+    sm().pushStateCustom(function () { setShader(m, lookOf(p)); refreshRendering(); }, function () { if (m.hasUV()) setShader(m, UV); refreshRendering(); });
     rec = null;
+    refreshRendering();
     render();
   }
 
@@ -390,9 +425,9 @@
     sm().pushVertices(all);
     m.getColors().set(cols);
     p.off = cols;
-    var back = p.prev === null ? MATCAP : p.prev;
-    sm().pushStateCustom(function () { if (m.hasUV()) m.setShaderType(UV); }, function () { m.setShaderType(back); });
-    m.setShaderType(back);
+    sm().pushStateCustom(function () { if (m.hasUV()) setShader(m, UV); refreshRendering(); }, function () { setShader(m, lookOf(p)); refreshRendering(); });
+    setShader(m, lookOf(p));
+    refreshRendering();
     m.updateDuplicateColorsAndMaterials();
     m.updateColorBuffer();
     rec = null;
@@ -414,6 +449,7 @@
     upload(p);
   }
 
+  var making = false;
   function turnOn() {
     var a = app(), m = a && a.getMesh();
     if (!m) { X.notify('Click a shape first, then turn on the texture.', 'info', null, false, 'texpaint'); return; }
@@ -431,12 +467,16 @@
       ], true, 'texpaint');
       return;
     }
+    if (making) return;
+    making = true;
     X.notify('Making the texture...', 'info', null, true, 'texpaint');
     setTimeout(function () {
+      making = false;
       try {
         make(m);
         show(m);
         X.hideNote('texpaint');
+        sync();
       } catch (err) {
         console.error('[sculptgl ext] texpaint', err);
         X.notify('The texture could not be made on this shape.', 'error', null, false, 'texpaint');
@@ -503,7 +543,14 @@
       e.preventDefault();
       e.stopImmediatePropagation();
     }, true);
-    var g = X.gui(), topo = g && g._ctrlTopology;
+    var g = X.gui(), topo = g && g._ctrlTopology, rd = g && g._ctrlRendering;
+    if (rd && !rd._sgxTexture) {
+      rd._sgxTexture = true;
+      ['updateMesh', 'updateVisibility'].forEach(function (k) {
+        var f = rd[k];
+        if (f) rd[k] = function () { var out = f.apply(this, arguments); showLook(this); return out; };
+      });
+    }
     if (!topo) return;
     var dyn = topo._ctrlDynamic;
     if (dyn && dyn.callback) {
@@ -565,7 +612,7 @@
   function loadOne(m, e) {
     var g = grey(m);
     m._sgxTex = g;
-    m._sgxMatcap = typeof e.prev !== 'number' || e.prev === MATCAP;
+    m._sgxLook = typeof e.prev === 'number' ? e.prev : MATCAP;
     var img = new Image();
     img.onload = function () {
       var S = img.width;
