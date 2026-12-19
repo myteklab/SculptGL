@@ -361,3 +361,9 @@ canvas.sgx-lasso {
 .sgx-panel .sgx-text:disabled { opacity: 0.45; cursor: default; }
 .sgx-layer-edit { flex: 1 1 0; min-width: 0; height: 36px; padding: 0 8px; border-radius: 8px; border: 1px solid #8fb0ff;
   background: rgba(0, 0, 0, 0.3); color: #fff; font-size: 14px; }
+
+/* ---- Phase I: menu search (spec 342) ---- */
+/* The box floats right in yagui's top bar, beside the budget meter. */
+.gui-topbar > .ms-root { float: right; margin-top: 6px; }
+/* A search result holds its top bar menu open; yagui opens them on hover only. */
+.gui-topbar ul > li.sgx-menu-held > ul { opacity: 1; pointer-events: auto; top: 30px; }
