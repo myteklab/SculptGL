@@ -702,7 +702,17 @@
   function place() {
     var bar = X.ui.bar(), r = bar.getBoundingClientRect(), b = openBtn.getBoundingClientRect();
     panel.style.left = (r.right + 8) + 'px';
-    panel.style.top = Math.max(8, Math.min(b.top, window.innerHeight - panel.offsetHeight - 8)) + 'px';
+    // A note under the panel covered Merge all (recheck 15e): the panel ends above any note it
+    // overlaps, and scrolls if that leaves too little room.
+    var limit = window.innerHeight - 8, pr = panel.getBoundingClientRect();
+    Array.prototype.forEach.call(document.querySelectorAll('.sgx-notes > :not([hidden])'), function (n) {
+      var nr = n.getBoundingClientRect();
+      if (nr.height && nr.left < pr.right && nr.right > pr.left) limit = Math.min(limit, nr.top - 8);
+    });
+    panel.style.maxHeight = '';
+    var top = Math.max(8, Math.min(b.top, limit - panel.offsetHeight));
+    panel.style.top = top + 'px';
+    panel.style.maxHeight = Math.max(120, limit - top) + 'px';
   }
 
   X.ui.whenReady(function () { buildPanel(); catchButtons(); });
