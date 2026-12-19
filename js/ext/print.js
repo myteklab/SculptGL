@@ -1,0 +1,844 @@
+// Print Check and Send to (spec 337 D1, D2). The checks are 3D Maker's (apps/3dmaker/js/
+// print-check.js) cut down to what a sculpt can get wrong: holes, loose parts, thin walls, too
+// big, and a round bottom with nothing flat to stand on. A sculpt has no units, so the student
+// says how tall the print is and everything is scaled from that.
+(function () {
+  'use strict';
+
+  var TRI = 4294967295;
+  var BED = 200, MIN_WALL = 0.8, TOUCH = 0.2;
+
+  // ---- geometry, plain arrays ----
+
+  function triangulate(faces) {
+    var out = [];
+    for (var i = 0; i < faces.length; i += 4) {
+      out.push(faces[i], faces[i + 1], faces[i + 2]);
+      if (faces[i + 3] !== TRI) out.push(faces[i], faces[i + 2], faces[i + 3]);
+    }
+    return new Uint32Array(out);
+  }
+
+  // parts: [{ vertices (world, Y up), faces (four slots each) or tv, colors }]. Scaled so the
+  // whole scene is `height` mm tall, its lowest point on the bed (y = 0), centered over it.
+  function prepare(parts, height) {
+    var min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    parts.forEach(function (p) {
+      var v = p.vertices;
+      for (var i = 0; i < v.length; i += 3) {
+        for (var k = 0; k < 3; k++) {
+          if (v[i + k] < min[k]) min[k] = v[i + k];
+          if (v[i + k] > max[k]) max[k] = v[i + k];
+        }
+      }
+    });
+    var tall = max[1] - min[1];
+    var s = tall > 0 ? height / tall : 1;
+    var cx = (min[0] + max[0]) / 2, cz = (min[2] + max[2]) / 2;
+    var out = parts.map(function (p) {
+      var v = p.vertices, pos = new Float64Array(v.length);
+      for (var i = 0; i < v.length; i += 3) {
+        pos[i] = (v[i] - cx) * s;
+        pos[i + 1] = (v[i + 1] - min[1]) * s;
+        pos[i + 2] = (v[i + 2] - cz) * s;
+      }
+      return { pos: pos, tv: p.tv || triangulate(p.faces), nv: v.length / 3, colors: p.colors || null };
+    });
+    return { parts: out, size: [(max[0] - min[0]) * s, height, (max[2] - min[2]) * s], scale: s };
+  }
+
+  // Edges used by one triangle only. Returns the count and a flag per vertex on one.
+  function openEdges(p) {
+    var tv = p.tv, nv = p.nv, edges = new Map();
+    for (var t = 0; t < tv.length; t += 3) {
+      var a = tv[t], b = tv[t + 1], c = tv[t + 2];
+      if (a === b || b === c || a === c) continue;
+      for (var e = 0; e < 3; e++) {
+        var p0 = tv[t + e], p1 = tv[t + (e + 1) % 3];
+        var k = p0 < p1 ? p0 * nv + p1 : p1 * nv + p0;
+        edges.set(k, (edges.get(k) || 0) + 1);
+      }
+    }
+    var flags = new Uint8Array(nv), count = 0;
+    edges.forEach(function (n, k) {
+      if (n & 1) {
+        count++;
+        flags[Math.floor(k / nv)] = 1;
+        flags[k % nv] = 1;
+      }
+    });
+    return { count: count, flags: flags };
+  }
+
+  // Connected pieces of one part, each with its box and its vertices.
+  function pieces(p) {
+    var nv = p.nv, tv = p.tv, pos = p.pos, parent = new Int32Array(nv), i;
+    for (i = 0; i < nv; i++) parent[i] = i;
+    var find = function (x) { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+    for (var t = 0; t < tv.length; t += 3) {
+      var r0 = find(tv[t]), r1 = find(tv[t + 1]), r2 = find(tv[t + 2]);
+      if (r0 !== r1) parent[r0] = r1;
+      var r = find(r1);
+      if (r !== r2) parent[r] = r2;
+    }
+    var used = new Uint8Array(nv);
+    for (t = 0; t < tv.length; t++) used[tv[t]] = 1;
+    var byRoot = new Map(), list = [];
+    for (i = 0; i < nv; i++) {
+      if (!used[i]) continue;
+      var root = find(i), pc = byRoot.get(root);
+      if (!pc) {
+        pc = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity], root: root };
+        byRoot.set(root, pc);
+        list.push(pc);
+      }
+      for (var k = 0; k < 3; k++) {
+        var q = pos[3 * i + k];
+        if (q < pc.min[k]) pc.min[k] = q;
+        if (q > pc.max[k]) pc.max[k] = q;
+      }
+    }
+    list.forEach(function (pc) { pc.of = function (v) { return find(v) === pc.root; }; });
+    return list;
+  }
+
+  // ---- rays: a box tree over the triangles, split at the median ----
+
+  function buildTree(p) {
+    var tv = p.tv, pos = p.pos, n = tv.length / 3;
+    var order = new Int32Array(n), cen = new Float64Array(3 * n);
+    for (var t = 0; t < n; t++) {
+      order[t] = t;
+      for (var k = 0; k < 3; k++) cen[3 * t + k] = (pos[3 * tv[3 * t] + k] + pos[3 * tv[3 * t + 1] + k] + pos[3 * tv[3 * t + 2] + k]) / 3;
+    }
+    var box = [], right = [], start = [], cnt = [];
+    // Quickselect on one axis; sorting each level made a 600k-triangle sculpt take seconds.
+    function select(lo, hi, nth, ax) {
+      while (hi - lo > 1) {
+        var pivot = cen[3 * order[(lo + hi) >> 1] + ax], i = lo, j = hi - 1;
+        while (i <= j) {
+          while (cen[3 * order[i] + ax] < pivot) i++;
+          while (cen[3 * order[j] + ax] > pivot) j--;
+          if (i <= j) { var s = order[i]; order[i] = order[j]; order[j] = s; i++; j--; }
+        }
+        if (nth <= j) hi = j + 1;
+        else if (nth >= i) lo = i;
+        else return;
+      }
+    }
+    function build(lo, hi) {
+      var id = start.length, b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+      for (var i = lo; i < hi; i++) {
+        var o = order[i] * 3;
+        for (var c = 0; c < 3; c++) {
+          var vi = 3 * tv[o + c];
+          for (var k2 = 0; k2 < 3; k2++) {
+            var v = pos[vi + k2];
+            if (v < b[k2]) b[k2] = v;
+            if (v > b[k2 + 3]) b[k2 + 3] = v;
+          }
+        }
+      }
+      box.push(b[0], b[1], b[2], b[3], b[4], b[5]); start.push(lo); cnt.push(hi - lo); right.push(-1);
+      if (hi - lo <= 8) return id;
+      var dx = b[3] - b[0], dy = b[4] - b[1], dz = b[5] - b[2];
+      var ax = dx >= dy && dx >= dz ? 0 : (dy >= dz ? 1 : 2);
+      var mid = (lo + hi) >> 1;
+      select(lo, hi, mid, ax);
+      build(lo, mid);
+      right[id] = build(mid, hi);
+      cnt[id] = 0;
+      return id;
+    }
+    build(0, n);
+    return { order: order, box: Float64Array.from(box), right: Int32Array.from(right), start: Int32Array.from(start), cnt: Int32Array.from(cnt) };
+  }
+
+  function hitBox(b, i, ox, oy, oz, ix, iy, iz, far) {
+    var t0 = 0, t1 = far, a, c, s;
+    a = (b[i * 6] - ox) * ix; c = (b[i * 6 + 3] - ox) * ix;
+    if (a > c) { s = a; a = c; c = s; }
+    if (a > t0) t0 = a; if (c < t1) t1 = c;
+    a = (b[i * 6 + 1] - oy) * iy; c = (b[i * 6 + 4] - oy) * iy;
+    if (a > c) { s = a; a = c; c = s; }
+    if (a > t0) t0 = a; if (c < t1) t1 = c;
+    a = (b[i * 6 + 2] - oz) * iz; c = (b[i * 6 + 5] - oz) * iz;
+    if (a > c) { s = a; a = c; c = s; }
+    if (a > t0) t0 = a; if (c < t1) t1 = c;
+    return t0 <= t1 + 1e-9;
+  }
+
+  function hitTri(p, t, ox, oy, oz, dx, dy, dz) {
+    var P = p.pos, a = 3 * p.tv[3 * t], b = 3 * p.tv[3 * t + 1], c = 3 * p.tv[3 * t + 2];
+    var e1x = P[b] - P[a], e1y = P[b + 1] - P[a + 1], e1z = P[b + 2] - P[a + 2];
+    var e2x = P[c] - P[a], e2y = P[c + 1] - P[a + 1], e2z = P[c + 2] - P[a + 2];
+    var px = dy * e2z - dz * e2y, py = dz * e2x - dx * e2z, pz = dx * e2y - dy * e2x;
+    var det = e1x * px + e1y * py + e1z * pz;
+    if (det > -1e-12 && det < 1e-12) return -1;
+    var inv = 1 / det, sx = ox - P[a], sy = oy - P[a + 1], sz = oz - P[a + 2];
+    var u = (sx * px + sy * py + sz * pz) * inv;
+    if (u < 0 || u > 1) return -1;
+    var qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x;
+    var v = (dx * qx + dy * qy + dz * qz) * inv;
+    if (v < 0 || u + v > 1) return -1;
+    var d = (e2x * qx + e2y * qy + e2z * qz) * inv;
+    return d > 0 ? d : -1;
+  }
+
+  function cast(p, ox, oy, oz, dx, dy, dz, skip) {
+    var h = p.tree, ix = 1 / dx, iy = 1 / dy, iz = 1 / dz, best = Infinity, stack = [0];
+    while (stack.length) {
+      var nd = stack.pop();
+      if (!hitBox(h.box, nd, ox, oy, oz, ix, iy, iz, best)) continue;
+      if (h.right[nd] < 0) {
+        for (var i = h.start[nd], e = i + h.cnt[nd]; i < e; i++) {
+          var t = h.order[i];
+          if (t === skip) continue;
+          var d = hitTri(p, t, ox, oy, oz, dx, dy, dz);
+          if (d > 0 && d < best) best = d;
+        }
+      } else {
+        stack.push(nd + 1, h.right[nd]);
+      }
+    }
+    return best;
+  }
+
+  function normalOf(p, t) {
+    var P = p.pos, a = 3 * p.tv[3 * t], b = 3 * p.tv[3 * t + 1], c = 3 * p.tv[3 * t + 2];
+    var e1x = P[b] - P[a], e1y = P[b + 1] - P[a + 1], e1z = P[b + 2] - P[a + 2];
+    var e2x = P[c] - P[a], e2y = P[c + 1] - P[a + 1], e2z = P[c + 2] - P[a + 2];
+    var nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+    var len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    return len < 1e-12 ? null : [nx / len, ny / len, nz / len, len / 2];
+  }
+
+  // Wall thickness from rays fired straight in from sampled triangles, about 2000 in all.
+  function walls(prep, minWall) {
+    var total = prep.parts.reduce(function (n, p) { return n + p.tv.length / 3; }, 0);
+    var stride = Math.max(1, Math.floor(total / 2000));
+    var thinnest = Infinity, thinArea = 0, sampled = 0, seen = 0;
+    var flags = prep.parts.map(function (p) { return new Uint8Array(p.nv); });
+    prep.parts.forEach(function (p, pi) {
+      if (!p.tree) p.tree = buildTree(p);
+      var P = p.pos, tv = p.tv;
+      for (var t = 0; t < tv.length / 3; t++) {
+        if ((seen++) % stride) continue;
+        var n = normalOf(p, t);
+        if (!n) continue;
+        var a = 3 * tv[3 * t], b = 3 * tv[3 * t + 1], c = 3 * tv[3 * t + 2];
+        var ox = (P[a] + P[b] + P[c]) / 3 - n[0] * 1e-4;
+        var oy = (P[a + 1] + P[b + 1] + P[c + 1]) / 3 - n[1] * 1e-4;
+        var oz = (P[a + 2] + P[b + 2] + P[c + 2]) / 3 - n[2] * 1e-4;
+        var d = cast(p, ox, oy, oz, -n[0], -n[1], -n[2], t);
+        if (!isFinite(d)) continue;
+        d += 1e-4;
+        sampled += n[3];
+        if (d < thinnest) thinnest = d;
+        if (d < minWall) {
+          thinArea += n[3];
+          flags[pi][tv[3 * t]] = flags[pi][tv[3 * t + 1]] = flags[pi][tv[3 * t + 2]] = 1;
+        }
+      }
+    });
+    return { thinnest: isFinite(thinnest) ? thinnest : null, share: sampled ? thinArea / sampled : 0, flags: flags };
+  }
+
+  // Area of downward faces lying on the bed: what the print stands on.
+  function contactArea(prep) {
+    var area = 0;
+    prep.parts.forEach(function (p) {
+      var P = p.pos, tv = p.tv;
+      for (var t = 0; t < tv.length / 3; t++) {
+        if (P[3 * tv[3 * t] + 1] > TOUCH || P[3 * tv[3 * t + 1] + 1] > TOUCH || P[3 * tv[3 * t + 2] + 1] > TOUCH) continue;
+        var n = normalOf(p, t);
+        if (n && n[1] < -0.95) area += n[3];
+      }
+    });
+    return area;
+  }
+
+  function fmt(n) { return n.toFixed(Math.abs(n) < 10 ? 1 : 0); }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+
+  // { items: [{ level, title, detail, show?, fix? }], size }. show: { flags: [Uint8Array per
+  // part], color }. names[i] names part i in the messages.
+  function analyze(parts, height, names) {
+    if (!parts.length) return { items: [{ level: 'error', title: 'Nothing to print', detail: 'There is no shape in the scene.' }], size: null };
+    var prep = prepare(parts, height), items = [], size = prep.size;
+    var dims = fmt(size[0]) + ' × ' + fmt(size[2]) + ' × ' + fmt(size[1]) + ' mm';
+
+    if (size[0] <= BED && size[1] <= BED && size[2] <= BED) items.push({ level: 'ok', title: 'Fits the printer (' + dims + ')', detail: '' });
+    else items.push({ level: 'error', title: 'Too big for the printer (' + dims + ')', detail: 'The printer is ' + BED + ' × ' + BED + ' × ' + BED + ' mm. Make the print height smaller.' });
+
+    var area = contactArea(prep);
+    if (area < 20) {
+      items.push({ level: 'warn', title: area > 0.5 ? 'Only a tiny spot touches the bed' : 'Only a point touches the bed',
+        detail: 'A round bottom rocks and lets go of the bed partway through. Cut a flat bottom on it, or turn on a brim in the slicer.', fix: 'flatten' });
+    } else {
+      items.push({ level: 'ok', title: 'Stands on the bed (' + fmt(area) + ' mm² flat)', detail: '' });
+    }
+
+    // Pieces whose boxes touch count as joined, the same trade 3D Maker makes: it can miss a
+    // loose part sitting inside another's box, but it never invents one.
+    var all = [];
+    prep.parts.forEach(function (p, pi) { pieces(p).forEach(function (pc) { pc.part = pi; all.push(pc); }); });
+    var parent = all.map(function (_, i) { return i; });
+    var find = function (i) { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+    for (var i = 0; i < all.length; i++) {
+      for (var j = i + 1; j < all.length; j++) {
+        var a = all[i], b = all[j], touch = true;
+        for (var k = 0; k < 3; k++) if (a.min[k] > b.max[k] + TOUCH || b.min[k] > a.max[k] + TOUCH) touch = false;
+        if (touch) { var ra = find(i), rb = find(j); if (ra !== rb) parent[ra] = rb; }
+      }
+    }
+    var groups = new Map();
+    all.forEach(function (pc, i) {
+      var r = find(i), g = groups.get(r);
+      if (!g) { g = { low: Infinity, members: [] }; groups.set(r, g); }
+      g.low = Math.min(g.low, pc.min[1]);
+      g.members.push(pc);
+    });
+    var floating = [];
+    groups.forEach(function (g) { if (g.low > TOUCH) floating.push(g); });
+    if (floating.length) {
+      var flags = prep.parts.map(function (p) { return new Uint8Array(p.nv); });
+      floating.forEach(function (g) {
+        g.members.forEach(function (pc) {
+          var f = flags[pc.part];
+          for (var v = 0; v < f.length; v++) if (pc.of(v)) f[v] = 1;
+        });
+      });
+      var them = floating.length > 1;
+      items.push({ level: 'error', title: plural(floating.length, 'part', 'parts') + ' in mid-air',
+        detail: 'Nothing is under ' + (them ? 'them' : 'it') + ', so the printer would lay plastic on thin air. Move ' + (them ? 'them' : 'it') + ' down onto the rest, or Join ' + (them ? 'them' : 'it') + ' to it.',
+        show: { flags: flags, color: [1, 0.55, 0.1] } });
+    } else if (groups.size > 1) {
+      items.push({ level: 'ok', title: groups.size + ' separate parts, all on the bed', detail: 'They print as loose pieces.' });
+    }
+
+    var openFlags = [], openNames = [];
+    prep.parts.forEach(function (p, pi) {
+      var o = openEdges(p);
+      openFlags.push(o.flags);
+      if (o.count) openNames.push(names[pi]);
+    });
+    if (openNames.length) {
+      items.push({ level: 'warn', title: openNames.length === 1 ? openNames[0] + ' has a hole in its surface' : openNames.length + ' shapes have holes in their surface',
+        detail: 'A slicer cannot tell inside from outside around a hole, so layers can go missing. Blend into one closes it.',
+        show: { flags: openFlags, color: [0.95, 0.25, 0.25] } });
+    } else {
+      items.push({ level: 'ok', title: 'The surface is sealed', detail: '' });
+    }
+
+    var w = walls(prep, MIN_WALL);
+    if (w.thinnest !== null && w.thinnest < MIN_WALL) {
+      items.push({ level: 'warn', title: 'Thin walls: as little as ' + w.thinnest.toFixed(2) + ' mm',
+        detail: 'About ' + Math.max(1, Math.round(w.share * 100)) + '% of the surface is thinner than ' + MIN_WALL + ' mm, two passes of a normal nozzle. Those spots may not print, or may snap. Make the print taller, or build them up.',
+        show: { flags: w.flags, color: [0.95, 0.25, 0.25] } });
+    } else if (w.thinnest !== null) {
+      items.push({ level: 'ok', title: 'Walls are at least ' + fmt(Math.min(w.thinnest, 99)) + ' mm thick', detail: '' });
+    }
+    return { items: items, size: size };
+  }
+
+  // ---- thinning for Send to: vertex clustering ----
+
+  // Points in the same grid cell become one. Rough, but it keeps the silhouette, never makes a
+  // hole bigger than a cell, and runs in one pass. The cell grows until the count fits.
+  function cluster(prep, target) {
+    var tris = prep.parts.reduce(function (n, p) { return n + p.tv.length / 3; }, 0);
+    if (tris <= target) return merge(prep);
+    var area = 0;
+    prep.parts.forEach(function (p) { for (var t = 0; t < p.tv.length / 3; t++) { var n = normalOf(p, t); if (n) area += n[3]; } });
+    var cell = Math.sqrt(2 * area / target) * 0.7;
+    for (var tries = 0; tries < 12; tries++) {
+      var out = clusterAt(prep, cell);
+      if (out.tv.length / 3 <= target) return out;
+      cell *= 1.2;
+    }
+    return out;
+  }
+
+  function merge(prep) {
+    var nv = 0, nt = 0;
+    prep.parts.forEach(function (p) { nv += p.nv; nt += p.tv.length; });
+    var pos = new Float64Array(3 * nv), tv = new Uint32Array(nt), col = new Float32Array(3 * nv).fill(1), at = 0, ft = 0;
+    prep.parts.forEach(function (p) {
+      pos.set(p.pos, 3 * at);
+      if (p.colors) col.set(p.colors.subarray(0, 3 * p.nv), 3 * at);
+      for (var i = 0; i < p.tv.length; i++) tv[ft + i] = p.tv[i] + at;
+      at += p.nv; ft += p.tv.length;
+    });
+    return { pos: pos, tv: tv, colors: col, nv: nv };
+  }
+
+  function clusterAt(prep, cell) {
+    var m = merge(prep), P = m.pos, ids = new Map(), map = new Int32Array(m.nv), sum = [], csum = [], count = [];
+    for (var i = 0; i < m.nv; i++) {
+      var x = Math.floor(P[3 * i] / cell) + 65536, y = Math.floor(P[3 * i + 1] / cell) + 65536, z = Math.floor(P[3 * i + 2] / cell) + 65536;
+      var key = (x * 131072 + y) * 131072 + z, id = ids.get(key);
+      if (id === undefined) { id = count.length; ids.set(key, id); count.push(0); sum.push(0, 0, 0); csum.push(0, 0, 0); }
+      map[i] = id;
+      count[id]++;
+      for (var k = 0; k < 3; k++) { sum[3 * id + k] += P[3 * i + k]; csum[3 * id + k] += m.colors[3 * i + k]; }
+    }
+    var tv = [], seen = new Set();
+    for (var t = 0; t < m.tv.length; t += 3) {
+      var a = map[m.tv[t]], b = map[m.tv[t + 1]], c = map[m.tv[t + 2]];
+      if (a === b || b === c || a === c) continue;
+      var s = [a, b, c].sort(function (p, q) { return p - q; }).join(',');
+      if (seen.has(s)) continue;
+      seen.add(s);
+      tv.push(a, b, c);
+    }
+    var n = count.length, pos = new Float64Array(3 * n), col = new Float32Array(3 * n);
+    for (var j = 0; j < n; j++) for (var k2 = 0; k2 < 3; k2++) { pos[3 * j + k2] = sum[3 * j + k2] / count[j]; col[3 * j + k2] = csum[3 * j + k2] / count[j]; }
+    return { pos: pos, tv: new Uint32Array(tv), colors: col, nv: n };
+  }
+
+  // ---- files ----
+
+  // Binary STL in mm, Z up the way slicers read it: (x, y, z) becomes (x, -z, y), a turn
+  // about X, so the side facing the front view faces the front of the printer.
+  function toSTL(m) {
+    var nt = m.tv.length / 3, buf = new ArrayBuffer(84 + 50 * nt), dv = new DataView(buf), P = m.pos;
+    var head = 'sculptgl';
+    for (var h = 0; h < head.length; h++) dv.setUint8(h, head.charCodeAt(h));
+    dv.setUint32(80, nt, true);
+    var o = 84;
+    for (var t = 0; t < nt; t++) {
+      var a = 3 * m.tv[3 * t], b = 3 * m.tv[3 * t + 1], c = 3 * m.tv[3 * t + 2];
+      var e1 = [P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]], e2 = [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]];
+      var n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+      var len = Math.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) || 1;
+      dv.setFloat32(o, n[0] / len, true); dv.setFloat32(o + 4, -n[2] / len, true); dv.setFloat32(o + 8, n[1] / len, true);
+      o += 12;
+      [a, b, c].forEach(function (v) {
+        dv.setFloat32(o, P[v], true); dv.setFloat32(o + 4, -P[v + 2], true); dv.setFloat32(o + 8, P[v + 1], true);
+        o += 12;
+      });
+      dv.setUint16(o, 0, true);
+      o += 2;
+    }
+    return new Uint8Array(buf);
+  }
+
+  // GLB with smooth normals and the paint as vertex colors, Y up, `tall` units high, feet at 0.
+  function toGLB(m, tall) {
+    // Thinning averages points, so the feet are no longer exactly at 0: measured again here.
+    var nv = m.nv, P = m.pos, lo = Infinity, hi = -Infinity;
+    for (var i = 0; i < nv; i++) { lo = Math.min(lo, P[3 * i + 1]); hi = Math.max(hi, P[3 * i + 1]); }
+    var s = hi > lo ? tall / (hi - lo) : 1;
+    var pos = new Float32Array(3 * nv), nor = new Float32Array(3 * nv), min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (i = 0; i < 3 * nv; i++) {
+      pos[i] = (i % 3 === 1 ? P[i] - lo : P[i]) * s;
+      if (pos[i] < min[i % 3]) min[i % 3] = pos[i];
+      if (pos[i] > max[i % 3]) max[i % 3] = pos[i];
+    }
+    for (var t = 0; t < m.tv.length; t += 3) {
+      var a = 3 * m.tv[t], b = 3 * m.tv[t + 1], c = 3 * m.tv[t + 2];
+      var e1x = pos[b] - pos[a], e1y = pos[b + 1] - pos[a + 1], e1z = pos[b + 2] - pos[a + 2];
+      var e2x = pos[c] - pos[a], e2y = pos[c + 1] - pos[a + 1], e2z = pos[c + 2] - pos[a + 2];
+      var nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
+      [a, b, c].forEach(function (v) { nor[v] += nx; nor[v + 1] += ny; nor[v + 2] += nz; });
+    }
+    for (i = 0; i < nv; i++) {
+      var l = Math.sqrt(nor[3 * i] * nor[3 * i] + nor[3 * i + 1] * nor[3 * i + 1] + nor[3 * i + 2] * nor[3 * i + 2]) || 1;
+      nor[3 * i] /= l; nor[3 * i + 1] /= l; nor[3 * i + 2] /= l;
+    }
+    var col = new Float32Array(m.colors), idx = new Uint32Array(m.tv);
+    var views = [pos, nor, col, idx], offsets = [], bin = 0;
+    views.forEach(function (v) { offsets.push(bin); bin += v.byteLength; });
+    var json = {
+      asset: { version: '2.0', generator: 'SculptGL' },
+      scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0, name: 'sculpt' }],
+      meshes: [{ name: 'sculpt', primitives: [{ attributes: { POSITION: 0, NORMAL: 1, COLOR_0: 2 }, indices: 3, material: 0 }] }],
+      materials: [{ pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 0.8 } }],
+      buffers: [{ byteLength: bin }],
+      bufferViews: views.map(function (v, k) {
+        var bv = { buffer: 0, byteOffset: offsets[k], byteLength: v.byteLength };
+        bv.target = k === 3 ? 34963 : 34962;
+        return bv;
+      }),
+      accessors: [
+        { bufferView: 0, componentType: 5126, count: nv, type: 'VEC3', min: min, max: max },
+        { bufferView: 1, componentType: 5126, count: nv, type: 'VEC3' },
+        { bufferView: 2, componentType: 5126, count: nv, type: 'VEC3' },
+        { bufferView: 3, componentType: 5125, count: idx.length, type: 'SCALAR' }
+      ]
+    };
+    var text = new TextEncoder().encode(JSON.stringify(json));
+    var jlen = (text.length + 3) & ~3, total = 12 + 8 + jlen + 8 + bin;
+    var out = new Uint8Array(total), dv = new DataView(out.buffer);
+    dv.setUint32(0, 0x46546C67, true); dv.setUint32(4, 2, true); dv.setUint32(8, total, true);
+    dv.setUint32(12, jlen, true); dv.setUint32(16, 0x4E4F534A, true);
+    out.set(text, 20);
+    for (i = 20 + text.length; i < 20 + jlen; i++) out[i] = 0x20;
+    var at = 20 + jlen;
+    dv.setUint32(at, bin, true); dv.setUint32(at + 4, 0x004E4942, true);
+    views.forEach(function (v, k) { out.set(new Uint8Array(v.buffer, v.byteOffset, v.byteLength), at + 8 + offsets[k]); });
+    return out;
+  }
+
+  var P = {
+    triangulate: triangulate, prepare: prepare, openEdges: openEdges, pieces: pieces, walls: walls,
+    contactArea: contactArea, analyze: analyze, cluster: cluster, merge: merge, toSTL: toSTL, toGLB: toGLB
+  };
+  if (typeof window === 'undefined') { module.exports = P; return; }
+
+  // ---- in the app ----
+
+  var X = window.sculptExt;
+  var height = 60, panel, openBtn, results, heightInput, last = null;
+
+  function app() { return X.app(); }
+
+  function partsNow() {
+    var a = app(), G = X.geo;
+    if (!a || !G) return { parts: [], meshes: [], names: [] };
+    var meshes = a.getMeshes().slice();
+    var parts = meshes.map(function (m) {
+      var w = G.toWorld(X.shapes.source(m));
+      return { vertices: w.vertices, tv: triangulate(w.faces), colors: w.colors };
+    });
+    return { parts: parts, meshes: meshes, names: meshes.map(function (m, i) { return X.shapes.label(m, i); }) };
+  }
+
+  // ---- Show me: problem spots painted over the student's colors, put back on the next touch ----
+
+  var overlay = [];
+
+  function refresh(mesh) {
+    mesh.updateDuplicateColorsAndMaterials();
+    mesh.updateDrawArrays();
+    if (mesh.isDynamic) mesh.updateBuffers();
+    else mesh.updateColorBuffer();
+  }
+
+  function clearOverlay() {
+    if (!overlay.length) return;
+    var a = app(), meshes = a ? a.getMeshes() : [];
+    overlay.forEach(function (o) {
+      // A mesh that was swapped or remeshed since has its own colors already.
+      if (meshes.indexOf(o.mesh) < 0 || o.mesh.getNbVertices() * 3 !== o.saved.length) return;
+      o.mesh.getColors().set(o.saved);
+      refresh(o.mesh);
+    });
+    overlay = [];
+    X.hideNote('print');
+    if (a) a.render();
+  }
+
+  function showMe(item) {
+    clearOverlay();
+    if (!last) return;
+    var c = item.show.color;
+    last.meshes.forEach(function (mesh, i) {
+      var f = item.show.flags[i];
+      if (!f || mesh.getNbVertices() !== f.length) return;
+      var col = mesh.getColors(), saved = col.slice(0, 3 * f.length), any = false;
+      for (var v = 0; v < f.length; v++) {
+        if (!f[v]) continue;
+        col[3 * v] = c[0]; col[3 * v + 1] = c[1]; col[3 * v + 2] = c[2];
+        any = true;
+      }
+      if (!any) return;
+      overlay.push({ mesh: mesh, saved: saved });
+      refresh(mesh);
+    });
+    app().render();
+    toggle(false);
+    X.notify('The spots are colored for now. Click anywhere to get your own paint back.', 'info', null, true, 'print');
+  }
+
+  // Before anything reads or changes the colors: a save, a stroke, an undo.
+  var exportSGL = X.exportSGL;
+  X.exportSGL = function () { clearOverlay(); return exportSGL.apply(X, arguments); };
+  document.addEventListener('pointerdown', function () { clearOverlay(); }, true);
+  document.addEventListener('keydown', function () { clearOverlay(); }, true);
+
+  // ---- Flatten the bottom ----
+
+  function flatten() {
+    var a = app();
+    if (!a) return;
+    var meshes = a.getMeshes().slice(), b = [Infinity, -Infinity];
+    meshes.forEach(function (m) { var w = m.computeWorldBound(); b[0] = Math.min(b[0], w[1]); b[1] = Math.max(b[1], w[4]); });
+    // 4% of the height: a ball 60 mm tall gets a flat about 23 mm across.
+    var cut = b[0] + 0.04 * (b[1] - b[0]);
+    var hit = meshes.filter(function (m) { return m.computeWorldBound()[1] < cut; });
+    X.notify('Working...', 'info', null, true, 'print');
+    X.shapes.manifold().then(function (w) {
+      setTimeout(function () {
+        var made = [], sources = [], results = [];
+        try {
+          for (var i = 0; i < hit.length; i++) {
+            var solid;
+            try { solid = X.geo.toManifoldMesh(w, X.geo.toWorld(X.shapes.source(hit[i]))); }
+            catch (err) {
+              X.notify(X.shapes.label(hit[i], i) + ' has a hole, so its bottom cannot be cut flat. Blend into one closes it first.', 'error', null, false, 'print');
+              return;
+            }
+            made.push(solid);
+            var kept = solid.trimByPlane({ x: 0, y: 1, z: 0 }, cut);
+            made.push(kept);
+            sources.push(hit[i]);
+            if (!kept.isEmpty()) results.push(X.shapes.makeMesh(X.geo.fromManifoldMesh(kept.getMesh()), hit[i]));
+          }
+          var list = a.getMeshes();
+          sources.forEach(function (m) { list.splice(a.getIndexMesh(m), 1); });
+          a.getStateManager().pushStateAddRemove(results, sources);
+          results.forEach(function (m) { list.push(m); });
+          a.setMesh(results[results.length - 1] || null);
+          a.render();
+          X.notify('The bottom is flat now. Ctrl+Z puts it back.', 'info', null, false, 'print');
+          check();
+        } catch (err) {
+          console.error('[sculptgl ext] flatten', err);
+          X.notify('That did not work on these shapes.', 'error', null, false, 'print');
+        } finally {
+          made.forEach(function (m) { try { m.delete(); } catch (e) { /* already freed */ } });
+        }
+      }, 30);
+    }, function () {
+      X.notify('The cutting tool did not load. Check the connection and try again.', 'error', null, false, 'print');
+    });
+  }
+
+  // ---- the check ----
+
+  function check() {
+    clearOverlay();
+    var now = partsNow();
+    results.textContent = 'Checking...';
+    setTimeout(function () {
+      var res;
+      try { res = analyze(now.parts, height, now.names); }
+      catch (err) {
+        console.error('[sculptgl ext] print check', err);
+        results.textContent = 'The check did not finish on this model.';
+        return;
+      }
+      last = { meshes: now.meshes };
+      drawResults(res);
+    }, 30);
+  }
+
+  function drawResults(res) {
+    results.textContent = '';
+    res.items.forEach(function (item) {
+      var row = X.ui.h('div', 'sgx-check sgx-check-' + item.level);
+      var t = X.ui.h('div', 'sgx-check-title');
+      t.textContent = item.title;
+      row.appendChild(t);
+      if (item.detail) {
+        var d = X.ui.h('div', 'sgx-help');
+        d.textContent = item.detail;
+        row.appendChild(d);
+      }
+      if (item.show) row.appendChild(textButton('Show me', null, function () { showMe(item); }));
+      if (item.fix === 'flatten') row.appendChild(textButton('Cut a flat bottom', 'Slices a thin layer off the bottom so the print stands on it', flatten));
+      results.appendChild(row);
+    });
+    placePanel();
+  }
+
+  // ---- Send to ----
+
+  function stamp() {
+    var d = new Date(), two = function (n) { return (n < 10 ? '0' : '') + n; };
+    return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + '-' + two(d.getHours()) + two(d.getMinutes());
+  }
+
+  function ready() {
+    var h = X.hooks || {};
+    if (h.uploadAsset && h.openInApp && h.saveNow) return true;
+    X.notify('Send to works when SculptGL is open in your projects.', 'info', null, false, 'print');
+    return false;
+  }
+
+  function saveFirst() {
+    X.notify('Saving your sculpt first...', 'info', null, true, 'print');
+    return X.hooks.saveNow().then(function (ok) {
+      if (!ok) throw new Error('Your sculpt did not save, so nothing was sent. Try again in a moment.');
+    });
+  }
+
+  function failed(err) {
+    console.warn('[sculptgl ext] send', err);
+    X.notify((err && err.message) || 'That did not work. Try again in a moment.', 'error', null, false, 'print');
+  }
+
+  function openPrinterSim() {
+    X.hooks.openInApp('3dprintersim', { version: '1.0', settings: {}, models: [] }, 'Print my sculpt').catch(failed);
+  }
+
+  // The STL goes to the student's Assets first: that is a file they keep, and the printer sim
+  // reloads its models from a link. The link only opens for others once the file is shared by
+  // link, which the platform does for the file it just stored, never for any other.
+  function sendToPrinter() {
+    if (!ready()) return;
+    toggle(false);
+    var now = partsNow();
+    if (!now.parts.length) return;
+    var name = 'sculpt-' + stamp() + '.stl';
+    saveFirst().then(function () {
+      X.notify('Saving ' + name + ' to your Assets...', 'info', null, true, 'print');
+      var prep = prepare(now.parts, height);
+      // 200,000 triangles is finer than a 0.4 mm nozzle at any size that fits the bed.
+      var blob = new Blob([toSTL(cluster(prep, 200000))], { type: 'model/stl' });
+      return X.hooks.uploadAsset(blob, name, 'model/stl', true);
+    }).then(function (file) {
+      if (file.shared) {
+        return X.hooks.openInApp('3dprintersim', {
+          version: '1.0', settings: {},
+          models: [{ name: file.name, url: file.url, position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, scale: { x: 1, y: 1, z: 1 } }]
+        }, 'Print my sculpt');
+      }
+      X.notify('Saved to your Assets as ' + file.name + '. In 3D Printer Sim, click Add STL from My Files and pick it.', 'info',
+        [{ label: 'Open 3D Printer Sim', fn: openPrinterSim }], true, 'print');
+    }).catch(failed);
+  }
+
+  function base64(bytes) {
+    return new Promise(function (resolve, reject) {
+      var fr = new FileReader();
+      fr.onload = function () { resolve(String(fr.result).replace(/^data:[^,]*,/, '')); };
+      fr.onerror = reject;
+      fr.readAsDataURL(new Blob([bytes]));
+    });
+  }
+
+  // Mesh2Motion keeps an uploaded model inside its own save, up to 5 MB of base64. Rigging
+  // wants a light model anyway, so the sculpt is thinned to fit.
+  function sendToMotion() {
+    if (!ready()) return;
+    toggle(false);
+    var now = partsNow();
+    if (!now.parts.length) return;
+    saveFirst().then(function () {
+      X.notify('Getting it ready to animate...', 'info', null, true, 'print');
+      var prep = prepare(now.parts, 1);
+      var tryAt = function (target) {
+        return base64(toGLB(cluster(prep, target), 1.8)).then(function (b64) {
+          if (b64.length > 4800000 && target > 5000) return tryAt(Math.floor(target / 2));
+          return b64;
+        });
+      };
+      return tryAt(40000);
+    }).then(function (glb) {
+      return X.hooks.openInApp('mesh2motion', {
+        version: 1, step: 'load-skeleton',
+        model: { source: 'upload', path: '', ext: 'glb', glb: glb },
+        skeleton: { type: '', hand: '', scale: 1 },
+        editFlags: { headWeight: false, headHeight: 1.4, mirror: false },
+        boneTransforms: [], animationNames: []
+      }, 'Animate my sculpt');
+    }).catch(failed);
+  }
+
+  // ---- the panel ----
+
+  function textButton(text, title, run) {
+    var b = X.ui.h('button', 'sgx-text');
+    b.type = 'button';
+    b.textContent = text;
+    if (title) b.title = title;
+    b.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    b.addEventListener('click', function () { run(); });
+    return b;
+  }
+
+  function section(title, help) {
+    var s = X.ui.h('div', 'sgx-section');
+    var t = X.ui.h('div', 'sgx-section-title');
+    t.textContent = title;
+    s.appendChild(t);
+    if (help) {
+      var p = X.ui.h('div', 'sgx-help');
+      p.textContent = help;
+      s.appendChild(p);
+    }
+    panel.appendChild(s);
+    return s;
+  }
+
+  function buildPanel() {
+    openBtn = X.ui.button('sgx-toggle sgx-wide', 'M7 9V4h10v5M6 18H4v-7h16v7h-2M7 14h10v6H7z', 'Print');
+    openBtn.title = 'Check it for 3D printing, or send it to another app';
+    openBtn.addEventListener('click', function () { toggle(); });
+    X.ui.slots.shapes.appendChild(openBtn);
+
+    panel = X.ui.h('div', 'sgx-panel sgx-print');
+    panel.hidden = true;
+    var s = section('Check for 3D printing');
+    var label = X.ui.h('label', 'sgx-field');
+    var words = X.ui.h('span');
+    words.textContent = 'Print height (mm)';
+    label.appendChild(words);
+    heightInput = X.ui.h('input');
+    heightInput.type = 'number';
+    heightInput.min = '5';
+    heightInput.max = '1000';
+    heightInput.step = '1';
+    heightInput.value = String(height);
+    heightInput.addEventListener('change', function () {
+      var v = Math.round(Number(heightInput.value));
+      if (!(v >= 5 && v <= 1000)) v = height;
+      heightInput.value = String(v);
+      if (v !== height) {
+        height = v;
+        if (X.hooks && X.hooks.markDirty) X.hooks.markDirty();
+      }
+      results.textContent = '';
+    });
+    label.appendChild(heightInput);
+    s.appendChild(label);
+    var row = X.ui.h('div', 'sgx-grid2');
+    row.appendChild(textButton('Check', 'Looks for what would go wrong on a 3D printer', check));
+    s.appendChild(row);
+    results = X.ui.h('div', 'sgx-results');
+    s.appendChild(results);
+
+    var send = section('Send to', 'Saves your sculpt first, then opens it in the other app.');
+    var grid = X.ui.h('div', 'sgx-grid2');
+    grid.appendChild(textButton('3D Printer Sim', 'Watch it print, layer by layer', sendToPrinter));
+    grid.appendChild(textButton('Mesh2Motion', 'Give it a skeleton and make it move', sendToMotion));
+    send.appendChild(grid);
+
+    panel.addEventListener('keydown', function (e) { e.stopPropagation(); });
+    document.body.appendChild(panel);
+    document.addEventListener('pointerdown', function (e) {
+      if (!panel.hidden && !panel.contains(e.target) && !openBtn.contains(e.target)) toggle(false);
+    }, true);
+  }
+
+  function toggle(on) {
+    panel.hidden = on === undefined ? !panel.hidden : !on;
+    X.ui.setPressed(openBtn, !panel.hidden);
+    if (!panel.hidden) {
+      results.textContent = '';
+      placePanel();
+    }
+  }
+
+  function placePanel() {
+    var bar = X.ui.bar(), r = bar.getBoundingClientRect(), b = openBtn.getBoundingClientRect();
+    panel.style.left = (r.right + 8) + 'px';
+    panel.style.top = Math.max(8, Math.min(b.top, window.innerHeight - panel.offsetHeight - 8)) + 'px';
+  }
+
+  X.addTail('print', {
+    save: function () { return height !== 60 ? { height: height } : null; },
+    load: function (v) {
+      var h = v && Number(v.height);
+      height = h >= 5 && h <= 1000 ? Math.round(h) : 60;
+      if (heightInput) heightInput.value = String(height);
+    }
+  });
+
+  X.on('tick', function () { if (panel && !panel.hidden) placePanel(); });
+  X.ui.whenReady(buildPanel);
+  X.print = { check: check, flatten: flatten, sendToPrinter: sendToPrinter, sendToMotion: sendToMotion, clearOverlay: clearOverlay, P: P };
+})();

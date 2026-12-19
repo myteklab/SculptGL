@@ -579,5 +579,9 @@
 
   X.on('tick', function () { if (panel && !panel.hidden) placePanel(); });
   X.ui.whenReady(buildPanel);
-  X.shapes = { add: addShape, blend: blend, boolean: boolean, mirrorCopy: mirrorCopy, makeSymmetric: makeSymmetric };
+  X.shapes = {
+    add: addShape, blend: blend, boolean: boolean, mirrorCopy: mirrorCopy, makeSymmetric: makeSymmetric,
+    // for print.js
+    manifold: manifold, source: source, makeMesh: makeMesh, label: label
+  };
 })();

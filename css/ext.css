@@ -241,6 +241,25 @@ canvas.sgx-grab:active { cursor: grabbing !important; }
 .sgx-help { font-size: 13px; color: #bbb; line-height: 1.35; margin-bottom: 6px; }
 .sgx-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
 .sgx-panel .sgx-text { min-width: 0; height: 40px; padding: 0 6px; font-size: 14px; }
+.sgx-print { width: 280px; }
+.sgx-field { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; color: #ddd; margin-bottom: 6px; }
+.sgx-field input {
+  width: 80px;
+  height: 34px;
+  padding: 0 6px;
+  font-size: 14px;
+  background: #2b2c28;
+  color: #eee;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
+}
+.sgx-results { margin-top: 6px; font-size: 13px; color: #bbb; }
+.sgx-check { border-left: 4px solid #6a6; padding: 4px 0 4px 8px; margin-top: 6px; }
+.sgx-check-warn { border-left-color: #e0a030; }
+.sgx-check-error { border-left-color: #e05050; }
+.sgx-check-title { font-size: 14px; color: #eee; margin-bottom: 2px; }
+.sgx-check .sgx-help { margin-bottom: 4px; }
+.sgx-check .sgx-text { width: 100%; height: 34px; margin-top: 2px; }
 
 .sgx-chips { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
 .sgx-bar .sgx-chip {
