@@ -90,9 +90,10 @@
     return revolve(prof, segs);
   }
 
+  // Stands upright, facing the front view: lying flat it was edge-on and could not be seen.
   function plane(n) {
     var pos = [], faces = [];
-    for (var j = 0; j <= n; j++) for (var i = 0; i <= n; i++) pos.push(2 * i / n - 1, 0, 2 * j / n - 1);
+    for (var j = 0; j <= n; j++) for (var i = 0; i <= n; i++) pos.push(2 * i / n - 1, 1 - 2 * j / n, 0);
     for (var j2 = 0; j2 < n; j2++) {
       for (var i2 = 0; i2 < n; i2++) {
         var a = j2 * (n + 1) + i2;
@@ -195,8 +196,53 @@
     return { vertices: v, faces: faces, colors: np >= 9 ? col : null, materials: np >= 9 ? mat : null };
   }
 
+  // half: one side of a shape, cut at x = 0 and capped. The cap goes and the rest is mirrored
+  // onto the other side, sharing the points on the middle line. Joining two solids instead left
+  // a double row of points there, which cracked open under the next stroke.
+  function symmetrize(half, eps) {
+    var v = half.vertices, f = half.faces, n = v.length / 3, i, j, c;
+    var onLine = new Uint8Array(n);
+    for (i = 0; i < n; i++) if (Math.abs(v[3 * i]) <= eps) onLine[i] = 1;
+    var keep = [];
+    for (j = 0; j < f.length; j += 4) {
+      var cap = onLine[f[j]] && onLine[f[j + 1]] && onLine[f[j + 2]] && (f[j + 3] === TRI || onLine[f[j + 3]]);
+      if (!cap) keep.push(j);
+    }
+    var index = new Int32Array(n).fill(-1), count = 0;
+    keep.forEach(function (at) {
+      for (c = 0; c < 4; c++) {
+        var k = f[at + c];
+        if (k !== TRI && index[k] < 0) index[k] = count++;
+      }
+    });
+    var twin = new Int32Array(n).fill(-1), total = count;
+    for (i = 0; i < n; i++) if (index[i] >= 0) twin[i] = onLine[i] ? index[i] : total++;
+    var out = new Float32Array(3 * total);
+    var col = half.colors ? new Float32Array(3 * total) : null, mat = half.materials ? new Float32Array(3 * total) : null;
+    for (i = 0; i < n; i++) {
+      if (index[i] < 0) continue;
+      var x = onLine[i] ? 0 : v[3 * i];
+      [index[i], twin[i]].forEach(function (at, side) {
+        out[3 * at] = side ? -x : x; out[3 * at + 1] = v[3 * i + 1]; out[3 * at + 2] = v[3 * i + 2];
+        if (col) col.set(half.colors.subarray(3 * i, 3 * i + 3), 3 * at);
+        if (mat) mat.set(half.materials.subarray(3 * i, 3 * i + 3), 3 * at);
+      });
+    }
+    var faces = new Uint32Array(8 * keep.length);
+    keep.forEach(function (at, q) {
+      var a = 4 * q, b = 4 * (q + keep.length);
+      for (c = 0; c < 4; c++) {
+        var k = f[at + c];
+        faces[a + c] = k === TRI ? TRI : index[k];
+        faces[b + c] = k === TRI ? TRI : twin[k];
+      }
+    });
+    flipFaces(faces.subarray(4 * keep.length));
+    return { vertices: out, faces: faces, colors: col, materials: mat };
+  }
+
   var G = {
-    TRI: TRI, capsule: capsule, cone: cone, plane: plane, revolve: revolve, toWorld: toWorld,
+    TRI: TRI, capsule: capsule, cone: cone, plane: plane, revolve: revolve, toWorld: toWorld, symmetrize: symmetrize,
     flipFaces: flipFaces, mirrorX: mirrorX, toManifoldMesh: toManifoldMesh, fromManifoldMesh: fromManifoldMesh
   };
   if (typeof module !== 'undefined' && module.exports) { module.exports = G; return; }
@@ -265,12 +311,16 @@
     return a.addNewMesh(mesh);
   }
 
-  function addShape(name) {
+  function addShape(name, title) {
     var a = app();
     if (!a) return;
     var before = a.getMeshes().slice();
     var mesh = SHAPES[name](a);
-    if (mesh) placeBeside(mesh, before);
+    if (mesh) {
+      // Only for the open-edge note; not saved, so a reloaded shape is named by number.
+      if (title) mesh.sgxName = 'The ' + title.toLowerCase();
+      placeBeside(mesh, before);
+    }
     a.render();
   }
 
@@ -325,7 +375,7 @@
   }
 
   function openNote(names) {
-    X.notify(names + ' has a hole or an open edge, so it cannot be cut cleanly. Blend into one works on any shape.',
+    X.notify(names + ' has a hole or an open edge, so it cannot be joined, cut or mirrored this way. Blend into one works on any shape.',
       'error', [{ label: 'Blend into one', fn: blend }], false, 'shapes');
   }
 
@@ -340,7 +390,7 @@
     return result;
   }
 
-  function label(m, i) { return 'Shape ' + (app().getMeshes().indexOf(m) + 1 || i + 1); }
+  function label(m, i) { return m.sgxName || 'Shape ' + (app().getMeshes().indexOf(m) + 1 || i + 1); }
 
   // Set when a shape was refused for being open, which already has its own note.
   var refused = false;
@@ -354,7 +404,7 @@
     if (!a) return;
     var list = picked(), knife = a.getMesh();
     if (list.length < 2) {
-      X.notify('Pick two shapes: click one, then hold Ctrl and click the other.', 'info', null, false, 'shapes');
+      X.notify('Pick two shapes: click one, then hold Shift and click the other.', 'info', null, false, 'shapes');
       return;
     }
     X.notify('Working...', 'info', null, true, 'shapes');
@@ -437,11 +487,9 @@
               'info', null, false, 'shapes');
             return;
           }
-          var other = half.mirror({ x: 1, y: 0, z: 0 });
-          made.push(other);
-          var whole = half.add(other);
-          made.push(whole);
-          replace([mesh], G.fromManifoldMesh(whole.getMesh()), mesh);
+          var data = G.fromManifoldMesh(half.getMesh()), b = bound([mesh]);
+          var size = Math.max(b[3] - b[0], b[4] - b[1], b[5] - b[2]);
+          replace([mesh], G.symmetrize(data, 1e-5 * size), mesh);
           X.hideNote('shapes');
         } catch (err) {
           if (!refused) {
@@ -499,9 +547,9 @@
     var add = section('Add a shape');
     [['Sphere', 'sphere'], ['Cube', 'cube'], ['Cylinder', 'cylinder'], ['Cone', 'cone'], ['Capsule', 'capsule'],
       ['Ring', 'torus'], ['Flat sheet', 'plane']].forEach(function (s) {
-      add.appendChild(textButton(s[0], null, function () { addShape(s[1]); }));
+      add.appendChild(textButton(s[0], null, function () { addShape(s[1], s[0]); }));
     });
-    var combine = section('Put shapes together', 'Click a shape, then hold Ctrl and click more. Transform moves the one you picked.');
+    var combine = section('Put shapes together', 'Click a shape, then hold Shift and click more. Transform moves the one you picked.');
     combine.appendChild(textButton('Blend into one', 'Melts the picked shapes (or all of them) into one smooth shape', blend));
     combine.appendChild(textButton('Join', 'Joins the picked shapes into one, keeping their surfaces', function () { boolean('join'); }));
     combine.appendChild(textButton('Cut', 'The shape you clicked last cuts its way out of the others', function () { boolean('cut'); }));

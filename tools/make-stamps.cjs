@@ -42,15 +42,15 @@ function noise(x, y, period) {
 
 const patterns = {
   scales(x, y) {
-    const n = 4, h = 1 / n;
+    const n = 5, h = 1 / n, R = 0.62 * h;
     let out = 0;
-    // Rows drawn top to bottom, so each lower row overlaps the one above, like fish scales.
-    for (let r = -1; r <= n + 1; r++) {
-      const off = (r & 1) ? h / 2 : 0;
+    // Bottom row first, so each higher row lies over the one below and only its lower rim
+    // shows: a U with a groove under it. Each scale rises toward that rim.
+    for (let r = 2 * n + 1; r >= -2; r--) {
+      const off = (r & 1) ? h / 2 : 0, cy = r * h / 2;
       for (let c = -1; c <= n + 1; c++) {
-        const cx = c * h + off, cy = r * h * 0.75;
-        const dx = x - cx, dy = y - cy, d = Math.sqrt(dx * dx + dy * dy) / (h * 0.62);
-        if (d < 1 && dy > -h * 0.2) out = 0.25 + 0.75 * Math.sqrt(1 - d * d) * smooth(-h * 0.2, h * 0.1, dy);
+        const dx = x - (c * h + off), dy = y - cy, d = Math.sqrt(dx * dx + dy * dy) / R;
+        if (d < 1) out = (0.3 + 0.7 * smooth(-R, R, dy)) * smooth(1, 0.86, d);
       }
     }
     return out;

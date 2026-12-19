@@ -5,6 +5,8 @@
   'use strict';
 
   var X = window.sculptExt, ui = X.ui, T = ui.T;
+  // Bump when a stamp picture is redrawn (tools/make-stamps.cjs); the files are cached by name.
+  var STAMP_V = 2;
   var STAMPS = ['Scales', 'Bricks', 'Weave', 'Stitches', 'Rivets', 'Wood grain', 'Stone', 'Dots', 'Hex grid', 'Bark'];
 
   // yagui widgets keep the row they sit in; the row's text is the label.
@@ -25,6 +27,8 @@
 
   function setRadius(t, v) { if (t.gui._ctrlRadius) t.gui._ctrlRadius.setValue(v); }
   function setStrength(t, v) { if (t.gui._ctrlIntensity) t.gui._ctrlIntensity.setValue(v); }
+  // A preset starts from building up: Dig in left on from earlier turned Polish into a dig.
+  function digOff(t) { if (t.tool._negative && t.gui.toggleNegative) t.gui.toggleNegative(); }
 
   function pickAlpha(g, re) {
     var c = g && g._ctrlAlpha;
@@ -39,8 +43,7 @@
       pickAlpha(t.gui, /square/i);
       var acc = ctrl(t.gui, /^Accumulate/);
       if (acc) acc.setValue(true); else t.tool._accumulate = true;
-      var hard = ctrl(t.gui, /^Hardness/);
-      if (hard) hard.setValue(85);
+      digOff(t);
       setStrength(t, 50);
     }],
     ['Snake hook', 'Drag that adds detail as it pulls, for horns, tails and tentacles', function () {
@@ -55,10 +58,12 @@
       var t = useTool(T.CREASE);
       setRadius(t, 15);
       setStrength(t, 50);
+      digOff(t);
     }],
     ['Polish', 'A gentle Flatten, for smooth hard surfaces', function () {
       var t = useTool(T.FLATTEN);
       setStrength(t, 15);
+      digOff(t);
     }]
   ];
 
@@ -83,7 +88,7 @@
   function loadStamps() {
     var app = X.app();
     STAMPS.forEach(function (name) {
-      var file = 'resources/alpha/stamp-' + name.toLowerCase().replace(/ /g, '-') + '.png';
+      var file = 'resources/alpha/stamp-' + name.toLowerCase().replace(/ /g, '-') + '.png?v=' + STAMP_V;
       X.loadImage(file).then(function (img) { app.onLoadAlphaImage(img, name, null); }, function (err) {
         console.warn('[sculptgl ext] stamp ' + name, err);
       });

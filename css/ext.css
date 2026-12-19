@@ -245,13 +245,16 @@ canvas.sgx-grab:active { cursor: grabbing !important; }
 .sgx-chips { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
 .sgx-bar .sgx-chip {
   min-width: 0;
-  height: 32px;
+  height: 34px;
   padding: 0 4px;
   font-size: 12px;
-  border-radius: 16px;
+  line-height: 1.1;
+  border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.18);
   background: transparent;
-  white-space: nowrap;
+  /* Half of a 128px bar: two-word names go on two lines. */
+  white-space: normal;
+  overflow-wrap: normal;
 }
 
 .sgx-bar .sgx-stamp select {
